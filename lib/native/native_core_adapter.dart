@@ -127,8 +127,8 @@ class NativeCoreAdapter {
     final cwd = Directory.current.path;
     final candidates = [
       p.join(exeDir, 'seeddb.bin'),
-      p.join(exeDir, 'bin', 'seeddb.bin'),
-      p.join(cwd, 'bin', 'seeddb.bin'),
+      p.join(exeDir, 'assets', 'seeddb.bin'),
+      p.join(cwd, 'assets', 'seeddb.bin'),
       p.join(cwd, 'seeddb.bin'),
     ];
     for (final c in candidates) {

@@ -96,8 +96,11 @@ project/
     third_party/      # 经审计的依赖
     tests/
     CMakeLists.txt
+  assets/
+    seeddb.bin
+  scripts/
+    package_windows.ps1
   test/
-  integration_test/
   docs/
     UI-reference.png
     M0-audit-report.md
@@ -120,9 +123,9 @@ project/
 
   M3                      原生核心库化、FFI、真实文件解析与处理     无外部 CLI，合法测试样本与原工具结果一致或差异可解释  已完成（Rust MIT洁净重写 `decryptor_core.dll` + Dart FFI + Worker Isolate）
 
-  M4                      调度、进度、ETA、取消、输出验证           大文件处理中 UI 不冻结，取消不破坏源文件  待开始
+  M4                      调度、进度、ETA、取消、输出验证           大文件处理中 UI 不冻结，取消不破坏源文件  已完成（与 M3 合并交付，含 16 MiB 取消清理与混合冲突回归测试）
 
-  M5                      Windows CI、打包、回归测试                干净 Windows 环境解压即用，无 SDK 依赖  待开始
+  M5                      Windows CI、打包、回归测试                干净 Windows 环境解压即用，无 SDK 依赖  已完成（Release 便携 ZIP + SHA-256 + GitHub Actions CI/CD）
 
   M6                      macOS/Linux 移植                          各平台独立编译、真实功能测试通过后发布  待开始
   ------------------------------------------------------------------------------------------------------------------------
@@ -167,3 +170,10 @@ M0 已完成审计（详见 `docs/M0-audit-report.md` 与 `THIRD_PARTY_NOTICES.m
   - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
   - `flutter test`：9/9 用例通过（含 [test/m3_ffi_integration_test.dart](test/m3_ffi_integration_test.dart) 验证 Dart FFI 加载 `decryptor_core.dll`、Worker Isolate 解密、输出复探与历史持久化）。
   - `flutter build windows --debug`：编译通过，生成 `build\windows\x64\runner\Debug\batch_cia_cci_decryptor.exe` 并自动随包复制 `decryptor_core.dll` 与 `seeddb.bin`。
+- **M4 / M5（2026-12-10）**：
+  - 仓库结构整理：移除已淘汰的旧版批处理脚本、`bin/*.exe`、`ctrdecrypt/`、`dlchelper/`，将 `seeddb.bin` 归档至 `assets/seeddb.bin`。
+  - `cargo test`（`native/`）：6/6 集成测试通过。
+  - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
+  - `flutter test`：11/11 用例通过（新增 `test/m4_m5_regression_test.dart` 覆盖 16 MiB 运行中取消清理临时文件、混合批次冲突不覆盖且不掩盖失败）。
+  - `flutter build windows --release` + `scripts/package_windows.ps1`：成功构建并打包便携包 `dist/Batch-CIA-CCI-Decryptor-0.3.0-win-x64.zip`（含 MSVC 运行时 DLL、`decryptor_core.dll`、`seeddb.bin` 与完整许可证声明，SHA-256 `883b299570d03c71d0ce0b3f60b37b8938c6ff851f96ca36d8dfe18bbc59a45b`）。
+  - CI/CD：更新 `.github/workflows/Build.yml`，支持 PR/Push 自动测试构建及 `v*` Tag 自动发布 Release 便携 ZIP 与 `.sha256`。

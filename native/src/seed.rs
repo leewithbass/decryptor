@@ -74,14 +74,14 @@ fn candidate_seeddb_paths(explicit_seeddb: Option<&str>) -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             out.push(dir.join("seeddb.bin"));
-            out.push(dir.join("bin").join("seeddb.bin"));
+            out.push(dir.join("assets").join("seeddb.bin"));
             out.push(dir.join("data").join("seeddb.bin"));
         }
     }
 
     if let Ok(cwd) = std::env::current_dir() {
         out.push(cwd.join("seeddb.bin"));
-        out.push(cwd.join("bin").join("seeddb.bin"));
+        out.push(cwd.join("assets").join("seeddb.bin"));
     }
 
     out
