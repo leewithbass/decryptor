@@ -201,9 +201,9 @@ class FileScanService {
       final conflicts = <String>[];
 
       for (final task in tasks) {
-        final expectedName = predictOutputFileName(task, config);
-        if (await File(p.join(dir.path, expectedName)).exists()) {
-          conflicts.add(expectedName);
+        final relativePath = predictOutputRelativePath(task, config);
+        if (await File(p.join(dir.path, relativePath)).exists()) {
+          conflicts.add(relativePath);
         }
       }
 
@@ -230,7 +230,10 @@ class FileScanService {
       OutputFormat.cci => '.cci',
       OutputFormat.cia => '.cia',
       OutputFormat.auto =>
-        task.kind == TitleKind.base ? '.cci' : '.cia',
+        (task.containerFormat == ContainerFormat.ncsd ||
+                task.kind == TitleKind.base)
+            ? '.cci'
+            : '.cia',
     };
     final suffix = switch (task.kind) {
       TitleKind.update when ext == '.cia' => ' (Update)-decrypted',
@@ -238,6 +241,18 @@ class FileScanService {
       _ => '-decrypted',
     };
     return '$stem$suffix$ext';
+  }
+
+  static String predictOutputRelativePath(BatchTask task, OutputConfig config) {
+    final fileName = predictOutputFileName(task, config);
+    if (!config.organizeByKind) return fileName;
+    final sub = switch (task.kind) {
+      TitleKind.base => '本体',
+      TitleKind.update => '更新',
+      TitleKind.dlc => 'DLC',
+      TitleKind.unknown => '其他',
+    };
+    return p.join(sub, fileName);
   }
 
   static int? _queryWindowsFreeBytes(String directoryPath) {

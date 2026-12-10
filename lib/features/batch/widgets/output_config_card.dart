@@ -12,6 +12,8 @@ class OutputConfigCard extends StatefulWidget {
     required this.onFormatChanged,
     required this.onDirectoryChanged,
     required this.onPickDirectory,
+    required this.onVerifyChanged,
+    required this.onOrganizeChanged,
   });
 
   final OutputConfig config;
@@ -20,6 +22,8 @@ class OutputConfigCard extends StatefulWidget {
   final ValueChanged<OutputFormat> onFormatChanged;
   final ValueChanged<String> onDirectoryChanged;
   final VoidCallback onPickDirectory;
+  final ValueChanged<bool> onVerifyChanged;
+  final ValueChanged<bool> onOrganizeChanged;
 
   @override
   State<OutputConfigCard> createState() => _OutputConfigCardState();
@@ -169,18 +173,22 @@ class _OutputConfigCardState extends State<OutputConfigCard> {
                 ),
               ),
               Tooltip(
-                message: '待 M3 原生核心校验能力验证通过后开放',
+                message: '流式校验 ExHeader / ExeFS / RomFS 哈希及输出容器结构',
                 child: Checkbox(
                   checked: widget.config.verifyOutput,
-                  onChanged: null,
+                  onChanged: widget.isRunning
+                      ? null
+                      : (v) => widget.onVerifyChanged(v ?? true),
                   content: const Text('自动验证输出文件（校验大小与完整性）'),
                 ),
               ),
               Tooltip(
-                message: '待 M3 分类路径规划验证通过后开放',
+                message: '按 本体 / 更新 / DLC 子目录自动归类输出',
                 child: Checkbox(
                   checked: widget.config.organizeByKind,
-                  onChanged: null,
+                  onChanged: widget.isRunning
+                      ? null
+                      : (v) => widget.onOrganizeChanged(v ?? false),
                   content: const Text('按游戏分类输出（本体 / 更新 / DLC）'),
                 ),
               ),

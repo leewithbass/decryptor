@@ -4,11 +4,14 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import '../domain/batch_models.dart';
+import '../native/native_core_adapter.dart';
 
-/// Pure-Dart header probe for 3DS CIA / NCSD (.3ds/.cci) / NCCH files.
-/// Reads only small header slices via [RandomAccessFile] (64-bit safe, no full-file load).
+/// Probes 3DS CIA / NCSD (.3ds/.cci) / NCCH files via the native C ABI when
+/// available, with a pure-Dart header parser fallback.
 class RomProbeService {
-  const RomProbeService();
+  const RomProbeService({this.nativeAdapter});
+
+  final NativeCoreAdapter? nativeAdapter;
 
   static const Set<String> supportedExtensions = {'.cia', '.cci', '.3ds'};
 
@@ -18,6 +21,14 @@ class RomProbeService {
   }
 
   Future<ProbeResult> probeFile(String filePath) async {
+    final adapter = nativeAdapter ?? NativeCoreAdapter.tryCreate();
+    if (adapter != null) {
+      return adapter.probeFile(filePath);
+    }
+    return _probeFilePureDart(filePath);
+  }
+
+  Future<ProbeResult> _probeFilePureDart(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) {
       return const ProbeResult(

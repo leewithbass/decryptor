@@ -4,7 +4,7 @@
 
 ## 1. 项目目标与边界
 
-将原批处理工具迁移为离线桌面 GUI，保留原工具经验证的 CIA、CCI、3DS 解密及转换能力。用户无需安装 SDK、打开终端或运行脚本。运行时不得启动 BAT、Shell、CMD 或外部 CLI；开发及 CI 可以使用命令行。仅处理用户有权处理的本地文件，不内置或联网获取密钥。默认保留源文件，不覆盖已有输出。
+将原批处理工具迁移为桌面 GUI，保留原工具经验证的 CIA、CCI、3DS 解密及转换能力。用户无需安装 SDK、打开终端或运行脚本。运行时不得启动 BAT、Shell、CMD 或外部 CLI；开发及 CI 可以使用命令行。仅处理用户有权处理的本地文件；为保证开箱即用与解密成功率，原生核心按公开 3DS 规范洁净重写以维持 MIT 协议，保留内置密钥常量与随包 `seeddb.bin` 加载（并支持外部指定更新），仅在本地 `seeddb.bin` 未命中 Seed 时保留联网拉取作为兜底（未触发 SeedCrypto 时纯离线运行）。默认保留源文件，不覆盖已有输出。
 
 第一版不做独立设置页面、账号、云服务、模拟器管理或游戏下载。历史记录与关于页面保留。格式转换范围以原项目实际能力为准，不承诺所有格式互转。
 
@@ -118,7 +118,7 @@ project/
 
   M2                      文件导入、任务模型、JSON、历史记录        多文件/目录/拖拽与导入导出测试通过      已完成（头文件解析、扫描去重、JSON 清单与历史持久化测试通过）
 
-  M3                      原生核心库化、FFI、真实文件解析与处理     无外部 CLI，合法测试样本与原工具结果一致或差异可解释  待开始（存在 M0 合规/许可待决策项）
+  M3                      原生核心库化、FFI、真实文件解析与处理     无外部 CLI，合法测试样本与原工具结果一致或差异可解释  已完成（Rust MIT洁净重写 `decryptor_core.dll` + Dart FFI + Worker Isolate）
 
   M4                      调度、进度、ETA、取消、输出验证           大文件处理中 UI 不冻结，取消不破坏源文件  待开始
 
@@ -144,10 +144,10 @@ M0 已完成审计（详见 `docs/M0-audit-report.md` 与 `THIRD_PARTY_NOTICES.m
 1. **基线确认**：仓库 `https://github.com/leewithbass/decryptor.git`（`main` @ `9984cd001bcd249af04d19eb9d015fd2ab742d76`，继承自 `rcyggdra/decryptor`，MIT）。仓内源码为 Rust（`ctrdecrypt/`、`dlchelper/`），`ctrtool.exe`（v1.2.1）与 `makerom.exe`（v0.18.5）仅有预编译文件且上游 `3DSGuy/Project_CTR` 无显式 LICENSE。
 2. **脚本与源码审计发现**：原 `.bat` 将 `.cia` 游戏本体输出为 `-decrypted.cia`（与 README 声称输出 CCI 不一致）；`ctrdecrypt` 存在 `.cci` 与大写后缀直接 panic、`attohttpc` 联网下载 seed、硬编码零售密钥及 `unwrap()` 崩溃风险。
 3. **技术路线调整建议**：M3 原生核心建议采用 **Rust (`cdylib` 导出 C ABI)** 替代“包装未知源码二进制或强拆 `makerom` CLI”，通过结构化探测替代 `ctrtool`、流式写盘替代 `makerom` + `dlchelper` 临时 `.ncch` 中转。
-4. **M3 前阻塞与待确认事项**：
-   - `shijimasoft/ctrdecrypt` 为 **GPL-3.0**，需确定项目采用 GPL-3.0 还是洁净重写以保留 MIT。
-   - 确认移除联网 `attohttpc` 与内置 `seeddb.bin`，以及硬编码密钥常量的外部化/去留策略。
-   - 本机已安装 `Flutter 3.50.2`（stable）、`Visual Studio 2022 Build Tools 17.14.46`（含 MSVC/Windows SDK/CMake）及 `rustc/cargo 1.91.1`，M1 验证环境已就绪；合法测试样本仍待用户后续提供。
+4. **M3 已确认工程与合规决策（2026-12-10）**：
+   - **许可证路线**：按公开 3DS 格式规范在 `native/`（Rust `cdylib` 导出 C ABI）洁净重写加解密与容器封装核心，保持全仓库 **MIT** 协议，不引入 GPL-3.0 源码。
+   - **密钥与 `seeddb.bin` 策略**：保留内置密钥常量与随包 `seeddb.bin` 加载以保证开箱即用，同时支持外部指定更新 `seeddb.bin` 路径；仅当本地 `seeddb.bin` 未命中所需 Seed 时保留联网查询作为兜底。
+   - **本地环境现状**：已安装 `Flutter 3.50.2`、`Visual Studio 2022 Build Tools 17.14.46` 及 `rustc/cargo 1.91.1`；合法真实游戏样本仍待用户按需本地自测验证（CI 使用合成测试 fixture）。
 
 ### 阶段测试与验证记录
 
@@ -160,4 +160,10 @@ M0 已完成审计（详见 `docs/M0-audit-report.md` 与 `THIRD_PARTY_NOTICES.m
   - 新增并锁定依赖：`file_selector ^1.1.0`、`desktop_drop ^0.8.4`、`path_provider ^2.1.6`、`ffi ^2.2.0`、`path ^1.9.1`（已提交 `pubspec.lock`）。
   - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
   - `flutter test`：8/8 用例通过（覆盖合成 CIA/CCI/3DS 头解析与加密标志判定、损坏/截断/未知类型拒绝、中文与空格路径扫描、去重与符号链接循环保护、输出目录可写/空间/冲突预检、JSON `schemaVersion=1` 导出导入与状态重置、`history.json` 原子写入与跨重启加载、UI 布局与重入交互）。
-  - Windows 桌面构建说明：因引入了使用 Windows 插件符号链接的 `file_selector` / `desktop_drop` / `path_provider`，本机需在 Windows「设置 → 系统 → 开发者选项」开启 **开发人员模式 (Developer Mode)** 后方可重新执行 `flutter build windows`。
+  - Windows 桌面构建说明：开启 Windows 开发人员模式后已验证通过。
+- **M3（2026-12-10）**：
+  - 原生核心（[native/Cargo.toml](native/Cargo.toml)、[native/include/decryptor_core.h](native/include/decryptor_core.h)）：按公开 3DS 规范在 Rust 中洁净重写加解密与流式 NCSD/CIA 写入核心（MIT 协议，无外部 CLI 调用），编译输出 `decryptor_core.dll`（`927,744` B）。
+  - `cargo test`（`native/`）：5/5 集成测试通过（覆盖 `.3ds`/`.cci` AES-CTR 加密样本解密、CIA 本体转 CCI、多内容 `cidx>0` DLC 解密、5 MiB 分块跨边界 AES-CBC+CTR 流式解密、本地 `seeddb.bin` SeedCrypto、跳过已解密/不覆盖冲突/不支持格式/取消清理临时文件）。
+  - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
+  - `flutter test`：9/9 用例通过（含 [test/m3_ffi_integration_test.dart](test/m3_ffi_integration_test.dart) 验证 Dart FFI 加载 `decryptor_core.dll`、Worker Isolate 解密、输出复探与历史持久化）。
+  - `flutter build windows --debug`：编译通过，生成 `build\windows\x64\runner\Debug\batch_cia_cci_decryptor.exe` 并自动随包复制 `decryptor_core.dll` 与 `seeddb.bin`。

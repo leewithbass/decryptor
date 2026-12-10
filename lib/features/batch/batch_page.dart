@@ -101,6 +101,8 @@ class BatchPage extends ConsumerWidget {
                 onFormatChanged: controller.setOutputFormat,
                 onDirectoryChanged: controller.setOutputDirectory,
                 onPickDirectory: controller.pickOutputDirectory,
+                onVerifyChanged: controller.setVerifyOutput,
+                onOrganizeChanged: controller.setOrganizeByKind,
               ),
               const SizedBox(height: 14),
               _PrimaryActionsRow(

@@ -102,6 +102,27 @@ install(CODE "
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 
+# Build and bundle native Rust core (decryptor_core.dll) and seeddb.bin
+set(NATIVE_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../native")
+set(NATIVE_CORE_DLL "${NATIVE_CORE_DIR}/target/release/decryptor_core.dll")
+find_program(CARGO_EXECUTABLE cargo)
+if(CARGO_EXECUTABLE AND EXISTS "${NATIVE_CORE_DIR}/Cargo.toml")
+  add_custom_target(decryptor_core_build ALL
+    COMMAND "${CARGO_EXECUTABLE}" build --release
+    WORKING_DIRECTORY "${NATIVE_CORE_DIR}"
+    COMMENT "Building decryptor_core native library"
+  )
+  add_dependencies(${BINARY_NAME} decryptor_core_build)
+endif()
+install(FILES "${NATIVE_CORE_DLL}"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  OPTIONAL
+  COMPONENT Runtime)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../bin/seeddb.bin"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  OPTIONAL
+  COMPONENT Runtime)
+
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release

@@ -24,14 +24,14 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Batch CIA CCI Decryptor 桌面端（M2 文件与任务管理阶段 v0.2.0）',
+            'Batch CIA CCI Decryptor 桌面端（M3 原生 FFI 核心已接入 v0.3.0）',
             style: TextStyle(fontSize: 13.5, color: colors.textSecondary),
           ),
           const SizedBox(height: 16),
           _AboutCard(
             title: '项目信息与边界',
             children: const [
-              _InfoLine(label: '当前版本', value: 'v0.2.0 (M2 文件与任务管理)'),
+              _InfoLine(label: '当前版本', value: 'v0.3.0 (M3 原生核心已接入)'),
               _InfoLine(
                 label: '项目仓库',
                 value: 'https://github.com/leewithbass/decryptor',
@@ -43,7 +43,7 @@ class AboutPage extends StatelessWidget {
               ),
               _InfoLine(
                 label: '运行原则',
-                value: '纯离线本地处理，不内置或联网获取密钥；默认保留源文件，不启动外部 CLI/BAT',
+                value: '原生核心按公开 3DS 规范洁净重写，不启动外部 CLI/BAT；默认保留源文件；优先加载本地密钥常量与 seeddb.bin，未命中时联网兜底',
               ),
             ],
           ),

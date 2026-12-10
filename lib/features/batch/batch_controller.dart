@@ -1,13 +1,27 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/batch_models.dart';
+import '../../native/native_core_adapter.dart';
 import '../../services/file_scan_service.dart';
 import '../../services/platform_shell_service.dart';
+import '../../services/rom_probe_service.dart';
 import '../../services/task_manifest_service.dart';
+import '../history/history_controller.dart';
+
+final nativeCoreAdapterProvider = Provider<NativeCoreAdapter?>(
+  (ref) => NativeCoreAdapter.tryCreate(),
+);
 
 final fileScanServiceProvider = Provider<FileScanService>(
-  (ref) => FileScanService(),
+  (ref) => FileScanService(
+    probeService: RomProbeService(
+      nativeAdapter: ref.read(nativeCoreAdapterProvider),
+    ),
+  ),
 );
 
 final taskManifestServiceProvider = Provider<TaskManifestService>(
@@ -69,8 +83,15 @@ final batchControllerProvider = NotifierProvider<BatchController, BatchState>(
 );
 
 class BatchController extends Notifier<BatchState> {
+  ActiveNativeJob? _activeJob;
+  bool _cancelRequested = false;
+  final Queue<({DateTime time, int bytes})> _speedSamples = Queue();
+
   @override
   BatchState build() {
+    ref.onDispose(() {
+      _activeJob?.cancel();
+    });
     return const BatchState(
       tasks: [],
       outputConfig: OutputConfig(),
@@ -158,7 +179,7 @@ class BatchController extends Notifier<BatchState> {
       state = state.copyWith(
         tasks: updatedTasks,
         isScanning: false,
-        summary: _computeSummary(updatedTasks),
+        summary: _computeStaticSummary(updatedTasks),
         preflight: preflight,
         lastInvalidFiles: report.invalidFiles,
         bannerMessage: _formatImportSummary(report),
@@ -204,7 +225,7 @@ class BatchController extends Notifier<BatchState> {
         tasks: updatedTasks,
         outputConfig: result.outputConfig,
         isScanning: false,
-        summary: _computeSummary(updatedTasks),
+        summary: _computeStaticSummary(updatedTasks),
         preflight: preflight,
         lastInvalidFiles: result.importReport.invalidFiles,
         bannerMessage:
@@ -256,7 +277,7 @@ class BatchController extends Notifier<BatchState> {
     if (state.isRunning) return;
     state = state.copyWith(
       tasks: const [],
-      summary: _computeSummary(const []),
+      summary: _computeStaticSummary(const []),
       clearPreflight: true,
       lastInvalidFiles: const [],
       bannerMessage: '已清空列表（仅移除界面队列，未删除任何磁盘文件）。',
@@ -271,7 +292,7 @@ class BatchController extends Notifier<BatchState> {
         : await _runPreflight(updated, state.outputConfig);
     state = state.copyWith(
       tasks: updated,
-      summary: _computeSummary(updated),
+      summary: _computeStaticSummary(updated),
       preflight: preflight,
       clearPreflight: updated.isEmpty,
     );
@@ -293,7 +314,7 @@ class BatchController extends Notifier<BatchState> {
     ];
     state = state.copyWith(
       tasks: updated,
-      summary: _computeSummary(updated),
+      summary: _computeStaticSummary(updated),
     );
   }
 
@@ -336,6 +357,25 @@ class BatchController extends Notifier<BatchState> {
     );
   }
 
+  Future<void> setVerifyOutput(bool value) async {
+    if (state.isRunning) return;
+    final nextConfig = state.outputConfig.copyWith(verifyOutput: value);
+    state = state.copyWith(outputConfig: nextConfig);
+  }
+
+  Future<void> setOrganizeByKind(bool value) async {
+    if (state.isRunning) return;
+    final nextConfig = state.outputConfig.copyWith(organizeByKind: value);
+    final preflight = state.tasks.isEmpty
+        ? null
+        : await _runPreflight(state.tasks, nextConfig);
+    state = state.copyWith(
+      outputConfig: nextConfig,
+      preflight: preflight,
+      clearPreflight: state.tasks.isEmpty,
+    );
+  }
+
   Future<void> refreshOutputPreflight() async {
     final preflight = await _runPreflight(state.tasks, state.outputConfig);
     state = state.copyWith(preflight: preflight);
@@ -361,14 +401,378 @@ class BatchController extends Notifier<BatchState> {
     }
   }
 
-  void startOrCancelBatch() {
-    if (state.tasks.isEmpty) {
-      state = state.copyWith(bannerMessage: '请先添加或拖入至少一个 CIA / CCI / 3DS 文件。');
+  Future<void> startOrCancelBatch() async {
+    if (state.isRunning) {
+      _cancelRequested = true;
+      _activeJob?.cancel();
+      state = state.copyWith(bannerMessage: '正在取消当前处理并清理临时文件...');
       return;
     }
+
+    final adapter = ref.read(nativeCoreAdapterProvider);
+    if (adapter == null) {
+      state = state.copyWith(
+        bannerMessage: '未找到原生核心动态库 decryptor_core，无法启动解密处理。',
+      );
+      return;
+    }
+
+    final targetIds = [
+      for (final t in state.tasks)
+        if (t.selected &&
+            (t.status == TaskStatus.waiting ||
+                t.status == TaskStatus.failed ||
+                t.status == TaskStatus.cancelled))
+          t.id,
+    ];
+
+    if (targetIds.isEmpty) {
+      state = state.copyWith(
+        bannerMessage: '没有可执行的已勾选任务（请先添加或勾选等待/失败任务）。',
+      );
+      return;
+    }
+
+    // Reset failed/cancelled targets to waiting before batch begins.
+    final prepared = [
+      for (final t in state.tasks)
+        if (targetIds.contains(t.id))
+          t.copyWith(
+            status: TaskStatus.waiting,
+            progress: 0.0,
+            clearError: true,
+          )
+        else
+          t,
+    ];
+
+    final batchStart = DateTime.now();
+    _cancelRequested = false;
+    _speedSamples.clear();
+    final seeddbPath = NativeCoreAdapter.resolveBundledSeeddbPath();
+    final batchConfig = state.outputConfig;
+    final batchScopeIds = targetIds.toSet();
+
     state = state.copyWith(
-      bannerMessage:
-          '当前处于 M2 阶段：文件导入、头部解析与任务管理已就绪；真实解密内核将在 M3 阶段通过 FFI 接入，现阶段不会修改或写入解密文件。',
+      tasks: prepared,
+      isRunning: true,
+      clearBanner: true,
+      summary: _computeRunningSummary(
+        prepared,
+        batchScopeIds: batchScopeIds,
+        batchStart: batchStart,
+      ),
+    );
+
+    var successCount = 0;
+    var skippedCount = 0;
+    var failedCount = 0;
+    var cancelledCount = 0;
+    final failedTasks = <BatchTask>[];
+    final logLines = <String>[];
+
+    for (final taskId in targetIds) {
+      if (_cancelRequested) {
+        _markTaskState(
+          taskId,
+          status: TaskStatus.cancelled,
+          progress: 0.0,
+          errorMessage: '批次已取消',
+        );
+        cancelledCount++;
+        continue;
+      }
+
+      final currentTask = state.tasks.firstWhere((t) => t.id == taskId);
+      _markTaskState(
+        taskId,
+        status: TaskStatus.processing,
+        progress: 0.0,
+      );
+
+      final job = adapter.startJob(
+        NativeJobRequest(
+          inputPath: currentTask.path,
+          outputDirectory: batchConfig.outputDirectory,
+          outputFormat: batchConfig.format,
+          verifyOutput: batchConfig.verifyOutput,
+          organizeByKind: batchConfig.organizeByKind,
+          seeddbPath: seeddbPath,
+          allowOnlineSeed: true,
+        ),
+      );
+      _activeJob = job;
+
+      final pollTimer = Timer.periodic(
+        const Duration(milliseconds: 160),
+        (_) {
+          final snap = job.pollProgress();
+          if (snap.total > 0) {
+            final ratio = (snap.done / snap.total).clamp(0.0, 0.99);
+            _updateActiveProgress(
+              taskId,
+              ratio,
+              batchScopeIds: batchScopeIds,
+              batchStart: batchStart,
+            );
+          }
+        },
+      );
+
+      NativeJobResult result;
+      try {
+        result = await job.completion;
+      } finally {
+        pollTimer.cancel();
+        _activeJob = null;
+      }
+
+      if (result.status == 'completed') {
+        successCount++;
+        _markTaskState(
+          taskId,
+          status: TaskStatus.completed,
+          progress: 1.0,
+          outputPath: result.outputPath,
+        );
+        logLines.add(
+          '[完成] ${currentTask.fileName} -> ${result.outputPath ?? ''} (${result.message})',
+        );
+      } else if (result.status == 'skipped') {
+        skippedCount++;
+        _markTaskState(
+          taskId,
+          status: TaskStatus.skipped,
+          progress: 1.0,
+          errorMessage: result.message,
+        );
+        logLines.add('[跳过] ${currentTask.fileName}: ${result.message}');
+      } else if (result.status == 'cancelled') {
+        cancelledCount++;
+        _markTaskState(
+          taskId,
+          status: TaskStatus.cancelled,
+          progress: 0.0,
+          errorMessage: result.message,
+        );
+        logLines.add('[取消] ${currentTask.fileName}: ${result.message}');
+      } else {
+        failedCount++;
+        _markTaskState(
+          taskId,
+          status: TaskStatus.failed,
+          progress: 0.0,
+          errorMessage: result.message,
+        );
+        final updatedFail = state.tasks.firstWhere((t) => t.id == taskId);
+        failedTasks.add(updatedFail);
+        logLines.add('[失败] ${currentTask.fileName}: ${result.message}');
+      }
+
+      state = state.copyWith(
+        summary: _computeRunningSummary(
+          state.tasks,
+          batchScopeIds: batchScopeIds,
+          batchStart: batchStart,
+        ),
+      );
+    }
+
+    final elapsed = DateTime.now().difference(batchStart);
+    final preflight = await _runPreflight(state.tasks, batchConfig);
+    final summaryText =
+        '批次结束：完成 $successCount，跳过 $skippedCount，失败 $failedCount，取消 $cancelledCount。';
+
+    state = state.copyWith(
+      isRunning: false,
+      preflight: preflight,
+      summary: _computeFinishedSummary(
+        state.tasks,
+        batchScopeIds: batchScopeIds,
+        elapsed: elapsed,
+        wasCancelled: _cancelRequested || cancelledCount > 0,
+      ),
+      bannerMessage: summaryText,
+    );
+
+    await ref.read(historyControllerProvider.notifier).addRecord(
+      HistoryRecord(
+        id: 'hist-${DateTime.now().millisecondsSinceEpoch}',
+        batchTime: _formatDateTime(batchStart),
+        successCount: successCount + skippedCount,
+        failedCount: failedCount,
+        cancelledCount: cancelledCount,
+        outputDirectory: batchConfig.outputDirectory,
+        formatLabel: batchConfig.format.label,
+        durationText: _formatHms(elapsed),
+        details: summaryText,
+        failedTasks: failedTasks,
+        logLines: logLines,
+      ),
+    );
+  }
+
+  void _markTaskState(
+    String taskId, {
+    required TaskStatus status,
+    required double progress,
+    String? outputPath,
+    String? errorMessage,
+  }) {
+    final updated = [
+      for (final t in state.tasks)
+        if (t.id == taskId)
+          t.copyWith(
+            status: status,
+            progress: progress,
+            outputPath: outputPath,
+            errorMessage: errorMessage,
+          )
+        else
+          t,
+    ];
+    state = state.copyWith(tasks: updated);
+  }
+
+  void _updateActiveProgress(
+    String taskId,
+    double progress, {
+    required Set<String> batchScopeIds,
+    required DateTime batchStart,
+  }) {
+    final updated = [
+      for (final t in state.tasks)
+        if (t.id == taskId) t.copyWith(progress: progress) else t,
+    ];
+    state = state.copyWith(
+      tasks: updated,
+      summary: _computeRunningSummary(
+        updated,
+        batchScopeIds: batchScopeIds,
+        batchStart: batchStart,
+      ),
+    );
+  }
+
+  BatchProgressSummary _computeRunningSummary(
+    List<BatchTask> tasks, {
+    required Set<String> batchScopeIds,
+    required DateTime batchStart,
+  }) {
+    final scoped = tasks.where((t) => batchScopeIds.contains(t.id)).toList();
+    if (scoped.isEmpty) {
+      return _computeStaticSummary(tasks);
+    }
+
+    final totalCount = scoped.length;
+    final doneCount = scoped
+        .where(
+          (t) =>
+              t.status == TaskStatus.completed ||
+              t.status == TaskStatus.skipped,
+        )
+        .length;
+
+    final totalBytes = scoped.fold<int>(0, (sum, t) => sum + t.sizeBytes);
+    final doneBytesDouble = scoped.fold<double>(
+      0.0,
+      (sum, t) =>
+          sum +
+          t.sizeBytes *
+              (t.status == TaskStatus.completed || t.status == TaskStatus.skipped
+                  ? 1.0
+                  : t.progress),
+    );
+    final doneBytes = doneBytesDouble.round();
+    final fraction = totalBytes > 0
+        ? (doneBytesDouble / totalBytes).clamp(0.0, 1.0)
+        : 0.0;
+
+    final now = DateTime.now();
+    _speedSamples.addLast((time: now, bytes: doneBytes));
+    while (_speedSamples.length > 2 &&
+        now.difference(_speedSamples.first.time).inSeconds > 6) {
+      _speedSamples.removeFirst();
+    }
+
+    final elapsedSinceStart = now.difference(batchStart);
+    if (elapsedSinceStart.inMilliseconds < 800 || _speedSamples.length < 2) {
+      return BatchProgressSummary(
+        progressFraction: fraction,
+        completedCount: doneCount,
+        totalCount: totalCount,
+        etaText: '计算中',
+        finishTimeText: '--:--',
+        finishRelativeText: '(正在统计吞吐率)',
+      );
+    }
+
+    final windowDurationMs = now
+        .difference(_speedSamples.first.time)
+        .inMilliseconds;
+    final windowBytes = doneBytes - _speedSamples.first.bytes;
+    if (windowDurationMs <= 0 || windowBytes <= 0) {
+      return BatchProgressSummary(
+        progressFraction: fraction,
+        completedCount: doneCount,
+        totalCount: totalCount,
+        etaText: '暂不可估算',
+        finishTimeText: '--:--',
+        finishRelativeText: '(速率暂不可估算)',
+      );
+    }
+
+    final bytesPerSecond = windowBytes / (windowDurationMs / 1000.0);
+    final remainingBytes = (totalBytes - doneBytes).clamp(0, totalBytes);
+    final etaSeconds = (remainingBytes / bytesPerSecond).round().clamp(0, 86400);
+    final eta = Duration(seconds: etaSeconds);
+    return BatchProgressSummary(
+      progressFraction: fraction,
+      completedCount: doneCount,
+      totalCount: totalCount,
+      etaText: _formatHms(eta),
+      finishTimeText: _formatClock(now.add(eta)),
+      finishRelativeText: '(约 ${_formatShortZh(eta)})',
+    );
+  }
+
+  BatchProgressSummary _computeFinishedSummary(
+    List<BatchTask> tasks, {
+    required Set<String> batchScopeIds,
+    required Duration elapsed,
+    required bool wasCancelled,
+  }) {
+    final scoped = tasks.where((t) => batchScopeIds.contains(t.id)).toList();
+    final totalCount = scoped.length;
+    final completedCount = scoped
+        .where(
+          (t) =>
+              t.status == TaskStatus.completed ||
+              t.status == TaskStatus.skipped,
+        )
+        .length;
+    final totalBytes = scoped.fold<int>(0, (sum, t) => sum + t.sizeBytes);
+    final doneBytes = scoped.fold<double>(
+      0.0,
+      (sum, t) =>
+          sum +
+          t.sizeBytes *
+              (t.status == TaskStatus.completed || t.status == TaskStatus.skipped
+                  ? 1.0
+                  : 0.0),
+    );
+    final fraction = totalBytes > 0
+        ? (doneBytes / totalBytes).clamp(0.0, 1.0)
+        : 0.0;
+
+    return BatchProgressSummary(
+      progressFraction: fraction,
+      completedCount: completedCount,
+      totalCount: totalCount,
+      etaText: wasCancelled ? '已终止' : '00:00:00',
+      finishTimeText: _formatClock(DateTime.now()),
+      finishRelativeText:
+          '(耗时 ${_formatShortZh(elapsed)})',
     );
   }
 
@@ -400,7 +804,7 @@ class BatchController extends Notifier<BatchState> {
     return parts.join('，');
   }
 
-  static BatchProgressSummary _computeSummary(List<BatchTask> tasks) {
+  static BatchProgressSummary _computeStaticSummary(List<BatchTask> tasks) {
     if (tasks.isEmpty) {
       return const BatchProgressSummary(
         progressFraction: 0.0,
@@ -414,7 +818,11 @@ class BatchController extends Notifier<BatchState> {
 
     final totalCount = tasks.length;
     final completedCount = tasks
-        .where((t) => t.status == TaskStatus.completed)
+        .where(
+          (t) =>
+              t.status == TaskStatus.completed ||
+              t.status == TaskStatus.skipped,
+        )
         .length;
     final totalBytes = tasks.fold<int>(0, (sum, t) => sum + t.sizeBytes);
     final doneBytes = tasks.fold<double>(
@@ -422,7 +830,9 @@ class BatchController extends Notifier<BatchState> {
       (sum, t) =>
           sum +
           t.sizeBytes *
-              (t.status == TaskStatus.completed ? 1.0 : t.progress),
+              (t.status == TaskStatus.completed || t.status == TaskStatus.skipped
+                  ? 1.0
+                  : t.progress),
     );
     final fraction = totalBytes > 0
         ? (doneBytes / totalBytes).clamp(0.0, 1.0)
@@ -436,5 +846,33 @@ class BatchController extends Notifier<BatchState> {
       finishTimeText: '--:--',
       finishRelativeText: '(等待开始处理)',
     );
+  }
+
+  static String _formatHms(Duration d) {
+    final h = d.inHours.toString().padLeft(2, '0');
+    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  static String _formatClock(DateTime dt) {
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  }
+
+  static String _formatDateTime(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$mo-$d ${_formatClock(dt)}';
+  }
+
+  static String _formatShortZh(Duration d) {
+    if (d.inSeconds < 60) return '${d.inSeconds} 秒';
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    if (m < 60) return '$m 分 $s 秒';
+    final h = d.inHours;
+    final remM = m % 60;
+    return '$h 小时 $remM 分';
   }
 }

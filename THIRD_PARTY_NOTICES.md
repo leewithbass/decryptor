@@ -15,7 +15,21 @@ This project is being migrated from the original `Batch CIA CCI Decryptor` workf
 | `MakeROM` (`v0.18.5`) | `3DSGuy/Project_CTR` | `bin/makerom.exe` | **No explicit LICENSE file upstream** (commonly packaged as MIT by distributions) | Prebuilt binary only; no source in repo. Not to be redistributed as CLI wrapper in final GUI core. |
 | `seeddb.bin` | `ihaveamac/3DS-rom-tools` (`seeddb`) | `bin/seeddb.bin` | **No explicit LICENSE file upstream** | Contains 3DS cryptographic seed data; excluded from final GUI distribution per `PLAN.md` offline/no-embedded-keys policy. |
 
-## 2. Rust Crates (`ctrdecrypt/Cargo.toml`)
+## 2. Active GUI & Native Core (`native/Cargo.toml`, Clean-Room MIT)
+
+`native/` (`decryptor_core`) is a clean-room MIT reimplementation of 3DS NCSD/NCCH/CIA probing, streaming decryption, and container assembly without GPL-3.0 `ctrdecrypt` code or `Project_CTR` CLI binaries:
+
+- `aes` `0.8.4` — MIT OR Apache-2.0
+- `cbc` `0.1.2` — MIT OR Apache-2.0
+- `ctr` `0.9.2` — MIT OR Apache-2.0
+- `cipher` `0.4.4` — MIT OR Apache-2.0
+- `block-padding` `0.3.3` — MIT OR Apache-2.0
+- `sha2` `0.10.9` — MIT OR Apache-2.0
+- `serde` / `serde_json` `1.0` — MIT OR Apache-2.0
+- `ureq` `2.12` — MIT OR Apache-2.0
+- `native-tls` `0.2` — MIT OR Apache-2.0
+
+## 3. Legacy Reference Crates (`ctrdecrypt/Cargo.toml`)
 
 - `hex` `0.4.3` — MIT OR Apache-2.0
 - `hex-literal` `0.3.3` — MIT OR Apache-2.0
