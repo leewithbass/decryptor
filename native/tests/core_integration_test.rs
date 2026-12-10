@@ -404,7 +404,7 @@ fn decrypts_cia_base_to_cci_and_multi_content_dlc_to_cia() {
     let dlc_tid = [0x00, 0x04, 0x00, 0x8C, 0x00, 0x0A, 0xFD, 0x00];
     let dlc_fix0 = build_encrypted_ncch(dlc_tid, 0, None, true);
     let dlc_fix1 = build_encrypted_ncch(dlc_tid, 1, None, true);
-    let dlc_cia = wrap_cia(
+    let mut dlc_cia = wrap_cia(
         dlc_tid,
         2048,
         &[
@@ -412,6 +412,11 @@ fn decrypts_cia_base_to_cci_and_multi_content_dlc_to_cia() {
             (1, true, &dlc_fix1.ncch_bytes),
         ],
     );
+    // A full CIA header includes an 8 KiB bitmap for content indices 0 and 1.
+    let mut content_index = [0u8; 0x2000];
+    content_index[0] = 0xC0;
+    dlc_cia.splice(0x20..0x20, content_index);
+    dlc_cia[..4].copy_from_slice(&0x2020u32.to_le_bytes());
     let dlc_path = dir.path().join("MetalMax4_DLC.cia");
     fs::write(&dlc_path, &dlc_cia).unwrap();
 
@@ -422,9 +427,11 @@ fn decrypts_cia_base_to_cci_and_multi_content_dlc_to_cia() {
         "verifyOutput": true,
         "allowOnlineSeed": false
     }));
-    assert_eq!(rc_dlc, CORE_OK);
+    assert_eq!(rc_dlc, CORE_OK, "{res_dlc}");
     let dlc_out = Path::new(res_dlc["outputPath"].as_str().unwrap());
     assert!(dlc_out.to_string_lossy().ends_with(" (DLC)-decrypted.cia"));
+    let dlc_out_bytes = fs::read(dlc_out).unwrap();
+    assert_eq!(&dlc_out_bytes[..0x2020], &dlc_cia[..0x2020]);
     let dlc_probe = call_probe(dlc_out);
     assert_eq!(dlc_probe["isValid"], true);
     assert_eq!(dlc_probe["encryption"], "decrypted");

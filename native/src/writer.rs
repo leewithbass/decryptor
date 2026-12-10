@@ -226,6 +226,9 @@ pub fn convert_cia_to_cia(
     let (cia_hdr, cert, tik, mut tmd, meta) = read_cia_metadata(&mut in_file)?;
     let (title_id_be, title_key) = extract_cia_title_key(&tik)?;
     let chunks = parse_tmd_chunks(&tmd)?;
+    let mut header = vec![0u8; cia_hdr.header_size as usize];
+    in_file.seek(SeekFrom::Start(0))?;
+    in_file.read_exact(&mut header)?;
 
     let total_input_bytes: u64 = chunks.iter().map(|c| c.size).sum();
     total_work_bytes.store(total_input_bytes.max(1), Ordering::Release);
@@ -234,7 +237,7 @@ pub fn convert_cia_to_cia(
     let mut out_file = File::create(guard.temp_path())?;
 
     // Write CIA header + CertChain + Ticket + TMD placeholder
-    let hdr_aligned = align64(cia_hdr.header_size as u64);
+    let hdr_aligned = align64(header.len() as u64);
     let cert_aligned = align64(cert.len() as u64);
     let tik_aligned = align64(tik.len() as u64);
     let tmd_aligned = align64(tmd.len() as u64);
@@ -291,19 +294,12 @@ pub fn convert_cia_to_cia(
     // Recompute TMD ContentInfoRecords & content_info_hash
     recompute_tmd_hashes(&mut tmd, chunks.len())?;
 
-    // Write final CIA header (updated content_size) and TMD
-    let mut final_hdr = [0u8; 32];
-    final_hdr[0..4].copy_from_slice(&32u32.to_le_bytes());
-    final_hdr[4..6].copy_from_slice(&cia_hdr.type_.to_le_bytes());
-    final_hdr[6..8].copy_from_slice(&cia_hdr.version.to_le_bytes());
-    final_hdr[8..12].copy_from_slice(&(cert.len() as u32).to_le_bytes());
-    final_hdr[12..16].copy_from_slice(&(tik.len() as u32).to_le_bytes());
-    final_hdr[16..20].copy_from_slice(&(tmd.len() as u32).to_le_bytes());
-    final_hdr[20..24].copy_from_slice(&(meta.len() as u32).to_le_bytes());
-    final_hdr[24..32].copy_from_slice(&total_out_content_size.to_le_bytes());
+    // Preserve the original header size and content index bitmap.
+    header[20..24].copy_from_slice(&(meta.len() as u32).to_le_bytes());
+    header[24..32].copy_from_slice(&total_out_content_size.to_le_bytes());
 
     out_file.seek(SeekFrom::Start(0))?;
-    out_file.write_all(&final_hdr)?;
+    out_file.write_all(&header)?;
     out_file.seek(SeekFrom::Start(tmd_write_offset))?;
     out_file.write_all(&tmd)?;
 
@@ -318,10 +314,12 @@ pub fn convert_cia_to_cia(
 pub fn verify_output_structure(path: &Path) -> Result<(), CoreError> {
     let info = crate::probe::probe_file(path);
     if !info.is_valid {
-        return Err(CoreError::Verification(
-            info.error_reason
-                .unwrap_or_else(|| "输出文件结构校验失败".to_string()),
-        ));
+        let reason = info
+            .error_reason
+            .unwrap_or_else(|| "无法识别文件格式".to_string());
+        return Err(CoreError::Verification(format!(
+            "输出文件结构校验失败：{reason}"
+        )));
     }
     if info.encryption != "decrypted" {
         return Err(CoreError::Verification("输出文件仍被识别为加密状态".to_string()));
