@@ -21,7 +21,7 @@
   后台任务   Dart worker isolate + 原生同步分块处理
   持久化     path_provider、版本化 JSON，原子写入
   测试       flutter_test、integration_test、CTest
-  CI         GitHub Actions，Windows MSVC；后续 macOS Clang、Linux GCC/Clang
+  CI         GitHub Actions，Windows MSVC
 
 依赖版本在初始化时按实际兼容性锁定；提交 pubspec.lock。第三方许可证与再分发条件必须逐项核查。
 
@@ -126,8 +126,6 @@ project/
   M4                      调度、进度、ETA、取消、输出验证           大文件处理中 UI 不冻结，取消不破坏源文件  已完成（与 M3 合并交付，含 16 MiB 取消清理与混合冲突回归测试）
 
   M5                      Windows CI、打包、回归测试                干净 Windows 环境解压即用，无 SDK 依赖  已完成（Release 便携 ZIP + SHA-256 + GitHub Actions CI/CD）
-
-  M6                      macOS/Linux 移植                          各平台独立编译、真实功能测试通过后发布  待开始
   ------------------------------------------------------------------------------------------------------------------------
 
 M0 与 M1 可并行，但在 M0 完成前不得将模拟解密标为真实功能。每阶段独立提交，更新 PLAN.md 和测试记录。
@@ -136,7 +134,7 @@ M0 与 M1 可并行，但在 M0 完成前不得将模拟解密标为真实功能
 
 测试覆盖：合法本体/更新/DLC、加密与已解密样本、损坏头部、截断文件、未知类型、中文及空格路径、超过 4 GB 文件（如支持）、重复导入、磁盘不足、权限不足、输出冲突、取消、失败重试、JSON 版本错误、应用重启恢复历史。真实测试样本由用户合法提供，不提交游戏或密钥至公开仓库。CI 使用合成测试数据及可合法分发的 fixture。
 
-Windows 首发使用 Release 构建，打包完整 Flutter runner、依赖 DLL、资源与许可证为便携 ZIP；不承诺单 EXE。GitHub Actions 在 PR 执行静态检查和测试，tag v\* 触发构建及发布；产物附 SHA-256。macOS 签名、公证及 Linux 分发兼容性另行验证。
+Windows 首发使用 Release 构建，打包完整 Flutter runner、依赖 DLL、资源与许可证为便携 ZIP；不承诺单 EXE。GitHub Actions 在 PR 执行静态检查和测试，tag v\* 触发构建及发布；产物附 SHA-256。
 
 ## 10. 完成定义与待确认事项
 
