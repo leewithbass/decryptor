@@ -1,0 +1,22 @@
+name: batch_cia_cci_decryptor
+description: "Batch CIA CCI Decryptor desktop GUI."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  fluent_ui: ^4.18.1
+  flutter_riverpod: ^3.5.0
+  window_manager: ^0.7.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -114,7 +114,7 @@ project/
   ----------------------- ----------------------------------------- --------------------------------------- --------------
   M0                      确定上游仓库及 commit、审计脚本和许可证   输出功能矩阵、依赖清单、库化可行性报告  已完成（见 `docs/M0-audit-report.md`）
 
-  M1                      Flutter 初始化、主题、主界面、模拟数据    与参考图布局一致，窗口缩放正常          待开始
+  M1                      Flutter 初始化、主题、主界面、模拟数据    与参考图布局一致，窗口缩放正常          已完成（初始 `1200×800` / 最小 `760×580`，测试与 Windows 构建通过）
 
   M2                      文件导入、任务模型、JSON、历史记录        多文件/目录/拖拽与导入导出测试通过      待开始
 
@@ -147,4 +147,12 @@ M0 已完成审计（详见 `docs/M0-audit-report.md` 与 `THIRD_PARTY_NOTICES.m
 4. **M3 前阻塞与待确认事项**：
    - `shijimasoft/ctrdecrypt` 为 **GPL-3.0**，需确定项目采用 GPL-3.0 还是洁净重写以保留 MIT。
    - 确认移除联网 `attohttpc` 与内置 `seeddb.bin`，以及硬编码密钥常量的外部化/去留策略。
-   - 本机目前仅安装 `rustc/cargo 1.91.1`，尚缺 `link.exe`（Visual Studio MSVC Build Tools）、`CMake` 与 `Flutter SDK`，需补齐环境后推进 M1 本地验证与 M3 原生编译；合法测试样本仍待用户后续提供。
+   - 本机已安装 `Flutter 3.50.2`（stable）、`Visual Studio 2022 Build Tools 17.14.46`（含 MSVC/Windows SDK/CMake）及 `rustc/cargo 1.91.1`，M1 验证环境已就绪；合法测试样本仍待用户后续提供。
+
+### 阶段测试与验证记录
+
+- **M1（2026-12-10）**：
+  - 锁定依赖：`fluent_ui ^4.18.1`、`flutter_riverpod ^3.5.0`、`window_manager ^0.7.2`（已提交 `pubspec.lock`）。
+  - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
+  - `flutter test test/m1_ui_test.dart`：3/3 用例通过（验证 `1200×800` 参考图布局、环形/条形总进度同源数值 `33%`、`1200×800`/`900×680`/`760×580` 缩放无溢出、窄窗口自动隐藏 Title ID、导航切换、清空确认与模拟开始/取消）。
+  - `flutter build windows --debug`：成功编译 `build\windows\x64\runner\Debug\batch_cia_cci_decryptor.exe`。
