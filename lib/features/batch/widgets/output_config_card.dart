@@ -225,7 +225,7 @@ class _PreflightNotice extends StatelessWidget {
     }
     if (preflight.conflictingNames.isNotEmpty) {
       parts.add(
-        '检测到 ${preflight.conflictingNames.length} 个同名已存在输出（处理时将跳过或提示，不覆盖已有文件）',
+        '检测到 ${preflight.conflictingNames.length} 个同名已存在输出（处理时将自动跳过，不覆盖已有文件）',
       );
     }
     return Text(

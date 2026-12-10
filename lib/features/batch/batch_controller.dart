@@ -326,13 +326,16 @@ class BatchController extends Notifier<BatchState> {
   Future<void> setOutputFormat(OutputFormat format) async {
     if (state.isRunning) return;
     final nextConfig = state.outputConfig.copyWith(format: format);
-    final preflight = state.tasks.isEmpty
+    final resetTasks = _resetSkippedTasks(state.tasks);
+    final preflight = resetTasks.isEmpty
         ? null
-        : await _runPreflight(state.tasks, nextConfig);
+        : await _runPreflight(resetTasks, nextConfig);
     state = state.copyWith(
+      tasks: resetTasks,
       outputConfig: nextConfig,
       preflight: preflight,
-      clearPreflight: state.tasks.isEmpty,
+      summary: _computeStaticSummary(resetTasks),
+      clearPreflight: resetTasks.isEmpty,
     );
   }
 
@@ -350,10 +353,13 @@ class BatchController extends Notifier<BatchState> {
   Future<void> setOutputDirectory(String directory) async {
     if (state.isRunning) return;
     final nextConfig = state.outputConfig.copyWith(outputDirectory: directory);
-    final preflight = await _runPreflight(state.tasks, nextConfig);
+    final resetTasks = _resetSkippedTasks(state.tasks);
+    final preflight = await _runPreflight(resetTasks, nextConfig);
     state = state.copyWith(
+      tasks: resetTasks,
       outputConfig: nextConfig,
       preflight: preflight,
+      summary: _computeStaticSummary(resetTasks),
     );
   }
 
@@ -366,14 +372,31 @@ class BatchController extends Notifier<BatchState> {
   Future<void> setOrganizeByKind(bool value) async {
     if (state.isRunning) return;
     final nextConfig = state.outputConfig.copyWith(organizeByKind: value);
-    final preflight = state.tasks.isEmpty
+    final resetTasks = _resetSkippedTasks(state.tasks);
+    final preflight = resetTasks.isEmpty
         ? null
-        : await _runPreflight(state.tasks, nextConfig);
+        : await _runPreflight(resetTasks, nextConfig);
     state = state.copyWith(
+      tasks: resetTasks,
       outputConfig: nextConfig,
       preflight: preflight,
-      clearPreflight: state.tasks.isEmpty,
+      summary: _computeStaticSummary(resetTasks),
+      clearPreflight: resetTasks.isEmpty,
     );
+  }
+
+  static List<BatchTask> _resetSkippedTasks(List<BatchTask> tasks) {
+    return [
+      for (final t in tasks)
+        if (t.status == TaskStatus.skipped)
+          t.copyWith(
+            status: TaskStatus.waiting,
+            progress: 0.0,
+            clearError: true,
+          )
+        else
+          t,
+    ];
   }
 
   Future<void> refreshOutputPreflight() async {
@@ -544,6 +567,7 @@ class BatchController extends Notifier<BatchState> {
           taskId,
           status: TaskStatus.skipped,
           progress: 1.0,
+          outputPath: result.outputPath,
           errorMessage: result.message,
         );
         logLines.add('[跳过] ${currentTask.fileName}: ${result.message}');

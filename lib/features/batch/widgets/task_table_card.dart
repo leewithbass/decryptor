@@ -530,7 +530,8 @@ class _TaskRowState extends State<_TaskRow> {
                           onPressed:
                               (!widget.isRunning &&
                                   (task.status == TaskStatus.failed ||
-                                      task.status == TaskStatus.cancelled))
+                                      task.status == TaskStatus.cancelled ||
+                                      task.status == TaskStatus.skipped))
                               ? widget.onRetry
                               : null,
                         ),

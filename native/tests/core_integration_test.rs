@@ -11,9 +11,7 @@ use decryptor_core::crypto::{
     extra_keyslot_index, gen_cia_iv, new_aes128_ctr, scramble_key, sha256_bytes, COMMON_KEYS,
     KEY_SLOTS_X, KEY_X_0X2C,
 };
-use decryptor_core::error::{
-    CORE_ERR_CANCELLED, CORE_ERR_OUTPUT_EXISTS, CORE_ERR_UNSUPPORTED, CORE_OK,
-};
+use decryptor_core::error::{CORE_ERR_CANCELLED, CORE_ERR_UNSUPPORTED, CORE_OK};
 use decryptor_core::job::JobHandle;
 use decryptor_core::ncch::{ncch_aes_counter, NcchSection};
 use decryptor_core::probe::{align64, NcchHeader};
@@ -551,7 +549,7 @@ fn handles_skip_conflict_unsupported_and_cancel_without_clobbering() {
     }));
     assert_eq!(rc_unsup, CORE_ERR_UNSUPPORTED);
 
-    // Output conflict guard
+    // Output already exists -> skipped without overwriting
     let enc_fix = build_encrypted_ncch(tid, 0, None, true);
     let enc_ncsd = wrap_ncsd(tid, &[&enc_fix.ncch_bytes]);
     let enc_path = dir.path().join("ConflictGame.3ds");
@@ -559,13 +557,18 @@ fn handles_skip_conflict_unsupported_and_cancel_without_clobbering() {
     let existing_out = out_dir.join("ConflictGame-decrypted.cci");
     fs::write(&existing_out, b"KEEP_EXISTING").unwrap();
 
-    let (rc_conflict, _) = run_job_via_ffi(serde_json::json!({
+    let (rc_conflict, res_conflict) = run_job_via_ffi(serde_json::json!({
         "inputPath": enc_path.to_string_lossy(),
         "outputDirectory": out_dir.to_string_lossy(),
         "outputFormat": "auto",
         "allowOnlineSeed": false
     }));
-    assert_eq!(rc_conflict, CORE_ERR_OUTPUT_EXISTS);
+    assert_eq!(rc_conflict, CORE_OK);
+    assert_eq!(res_conflict["status"], "skipped");
+    assert_eq!(
+        res_conflict["outputPath"].as_str(),
+        Some(existing_out.to_string_lossy().as_ref())
+    );
     assert_eq!(fs::read(&existing_out).unwrap(), b"KEEP_EXISTING");
 
     // Cooperative cancel cleans up temp files and leaves no partial output

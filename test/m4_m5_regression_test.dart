@@ -70,7 +70,7 @@ void main() {
     }
   });
 
-  test('Mixed batch records failed output conflict honestly without masking failure', () async {
+  test('Mixed batch skips existing output without overwriting and records real failures honestly', () async {
     final adapter = NativeCoreAdapter.tryCreate();
     expect(adapter, isNotNull);
 
@@ -85,15 +85,23 @@ void main() {
       ),
     );
 
-    final conflictPath = p.join(tempDir.path, 'ConflictGame.3ds');
-    await File(conflictPath).writeAsBytes(
+    final existingPath = p.join(tempDir.path, 'ExistingGame.3ds');
+    await File(existingPath).writeAsBytes(
       _buildLargeFixedKeyNcsd(
         titleIdHex: '0004000000055F00',
         romfsSizeBytes: 512 * 16,
       ),
     );
-    final existingOut = p.join(outDir.path, 'ConflictGame-decrypted.cci');
+    final existingOut = p.join(outDir.path, 'ExistingGame-decrypted.cci');
     await File(existingOut).writeAsString('DO_NOT_OVERWRITE');
+
+    final missingPath = p.join(tempDir.path, 'MissingAfterImport.3ds');
+    await File(missingPath).writeAsBytes(
+      _buildLargeFixedKeyNcsd(
+        titleIdHex: '0004000000056000',
+        romfsSizeBytes: 512 * 16,
+      ),
+    );
 
     final historyPath = p.join(tempDir.path, 'history.json');
     final container = ProviderContainer(
@@ -107,17 +115,26 @@ void main() {
 
     final controller = container.read(batchControllerProvider.notifier);
     await controller.setOutputDirectory(outDir.path);
-    await controller.importPaths([okPath, conflictPath]);
+    await controller.importPaths([okPath, existingPath, missingPath]);
+
+    // Simulate file vanishing before batch execution to trigger a real failure.
+    await File(missingPath).delete();
+
     await controller.startOrCancelBatch();
 
     final state = container.read(batchControllerProvider);
     expect(state.isRunning, isFalse);
 
     final okTask = state.tasks.firstWhere((t) => t.fileName == 'OkGame.3ds');
-    final failTask =
-        state.tasks.firstWhere((t) => t.fileName == 'ConflictGame.3ds');
+    final skippedTask =
+        state.tasks.firstWhere((t) => t.fileName == 'ExistingGame.3ds');
+    final failTask = state.tasks.firstWhere(
+      (t) => t.fileName == 'MissingAfterImport.3ds',
+    );
 
     expect(okTask.status, TaskStatus.completed);
+    expect(skippedTask.status, TaskStatus.skipped);
+    expect(skippedTask.outputPath, existingOut);
     expect(failTask.status, TaskStatus.failed);
     expect(await File(existingOut).readAsString(), 'DO_NOT_OVERWRITE');
 
@@ -125,10 +142,10 @@ void main() {
       overrideFilePath: historyPath,
     ).loadRecords();
     expect(history.length, 1);
-    expect(history.first.successCount, 1);
+    expect(history.first.successCount, 2); // 1 completed + 1 skipped
     expect(history.first.failedCount, 1);
     expect(history.first.failedTasks.length, 1);
-    expect(history.first.failedTasks.first.fileName, 'ConflictGame.3ds');
+    expect(history.first.failedTasks.first.fileName, 'MissingAfterImport.3ds');
   });
 
   test('Mid-flight cancellation stops worker cleanly, cleans temp files, and preserves source', () async {

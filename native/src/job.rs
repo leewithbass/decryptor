@@ -148,10 +148,18 @@ impl JobHandle {
         )?;
 
         if output_path.exists() {
-            return Err(CoreError::OutputExists(format!(
-                "目标文件已存在，已跳过以防覆盖：{}",
-                output_path.display()
-            )));
+            self.done_bytes.store(probe.size_bytes, Ordering::Release);
+            return Ok(JobResult {
+                code: CORE_OK,
+                status: "skipped".to_string(),
+                output_path: Some(output_path.to_string_lossy().into_owned()),
+                bytes_written: 0,
+                verified: false,
+                message: format!(
+                    "输出目录已存在同名文件，已跳过：{}",
+                    output_path.display()
+                ),
+            });
         }
 
         let mut seed_resolver = SeedResolver::load(
