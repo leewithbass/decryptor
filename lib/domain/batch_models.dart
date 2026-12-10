@@ -6,6 +6,46 @@ enum TitleKind {
 
   const TitleKind(this.label);
   final String label;
+
+  static TitleKind fromName(String? value) {
+    return TitleKind.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => TitleKind.unknown,
+    );
+  }
+}
+
+enum ContainerFormat {
+  cia('CIA'),
+  ncsd('CCI / 3DS (NCSD)'),
+  ncch('NCCH'),
+  unknown('未知');
+
+  const ContainerFormat(this.label);
+  final String label;
+
+  static ContainerFormat fromName(String? value) {
+    return ContainerFormat.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => ContainerFormat.unknown,
+    );
+  }
+}
+
+enum EncryptionState {
+  encrypted('已加密'),
+  decrypted('未加密'),
+  unknown('未知');
+
+  const EncryptionState(this.label);
+  final String label;
+
+  static EncryptionState fromName(String? value) {
+    return EncryptionState.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => EncryptionState.unknown,
+    );
+  }
 }
 
 enum TaskStatus {
@@ -40,6 +80,90 @@ enum OutputFormat {
 
   const OutputFormat(this.label);
   final String label;
+
+  static OutputFormat fromName(String? value) {
+    return OutputFormat.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => OutputFormat.auto,
+    );
+  }
+}
+
+String formatByteSize(int bytes) {
+  if (bytes < 0) return '未知';
+  if (bytes < 1024) return '$bytes B';
+  final kb = bytes / 1024;
+  if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
+  final mb = kb / 1024;
+  if (mb < 1024) {
+    return mb >= 100
+        ? '${mb.round()} MB'
+        : '${mb.toStringAsFixed(1)} MB';
+  }
+  final gb = mb / 1024;
+  return '${gb.toStringAsFixed(2)} GB';
+}
+
+class ProbeResult {
+  const ProbeResult({
+    required this.isValid,
+    required this.containerFormat,
+    required this.kind,
+    required this.titleId,
+    required this.version,
+    required this.encryption,
+    required this.sizeBytes,
+    this.errorReason,
+  });
+
+  final bool isValid;
+  final ContainerFormat containerFormat;
+  final TitleKind kind;
+  final String titleId;
+  final String version;
+  final EncryptionState encryption;
+  final int sizeBytes;
+  final String? errorReason;
+}
+
+class InvalidFileReport {
+  const InvalidFileReport({
+    required this.path,
+    required this.reason,
+  });
+
+  final String path;
+  final String reason;
+}
+
+class ImportReport {
+  const ImportReport({
+    this.addedTasks = const [],
+    this.duplicateCount = 0,
+    this.ignoredExtensionCount = 0,
+    this.symlinkLoopCount = 0,
+    this.invalidFiles = const [],
+  });
+
+  final List<BatchTask> addedTasks;
+  final int duplicateCount;
+  final int ignoredExtensionCount;
+  final int symlinkLoopCount;
+  final List<InvalidFileReport> invalidFiles;
+}
+
+class OutputPreflightResult {
+  const OutputPreflightResult({
+    required this.writable,
+    this.freeBytes,
+    this.conflictingNames = const [],
+    this.errorMessage,
+  });
+
+  final bool writable;
+  final int? freeBytes;
+  final List<String> conflictingNames;
+  final String? errorMessage;
 }
 
 class BatchTask {
@@ -55,9 +179,10 @@ class BatchTask {
     required this.status,
     required this.progress,
     required this.selected,
+    this.containerFormat = ContainerFormat.unknown,
+    this.encryption = EncryptionState.unknown,
     this.errorMessage,
     this.outputPath,
-    this.isMock = true,
   });
 
   final String id;
@@ -71,9 +196,10 @@ class BatchTask {
   final TaskStatus status;
   final double progress;
   final bool selected;
+  final ContainerFormat containerFormat;
+  final EncryptionState encryption;
   final String? errorMessage;
   final String? outputPath;
-  final bool isMock;
 
   BatchTask copyWith({
     String? id,
@@ -87,9 +213,11 @@ class BatchTask {
     TaskStatus? status,
     double? progress,
     bool? selected,
+    ContainerFormat? containerFormat,
+    EncryptionState? encryption,
     String? errorMessage,
     String? outputPath,
-    bool? isMock,
+    bool clearError = false,
   }) {
     return BatchTask(
       id: id ?? this.id,
@@ -103,9 +231,48 @@ class BatchTask {
       status: status ?? this.status,
       progress: progress ?? this.progress,
       selected: selected ?? this.selected,
-      errorMessage: errorMessage ?? this.errorMessage,
+      containerFormat: containerFormat ?? this.containerFormat,
+      encryption: encryption ?? this.encryption,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       outputPath: outputPath ?? this.outputPath,
-      isMock: isMock ?? this.isMock,
+    );
+  }
+
+  Map<String, dynamic> toHistoryJson() {
+    return {
+      'id': id,
+      'path': path,
+      'fileName': fileName,
+      'kind': kind.name,
+      'sizeBytes': sizeBytes,
+      'sizeDisplay': sizeDisplay,
+      'titleId': titleId,
+      'version': version,
+      'containerFormat': containerFormat.name,
+      'encryption': encryption.name,
+      'errorMessage': errorMessage,
+      'outputPath': outputPath,
+    };
+  }
+
+  factory BatchTask.fromHistoryJson(Map<String, dynamic> json) {
+    final sizeBytes = (json['sizeBytes'] as num?)?.toInt() ?? 0;
+    return BatchTask(
+      id: (json['id'] as String?) ?? '',
+      path: (json['path'] as String?) ?? '',
+      fileName: (json['fileName'] as String?) ?? '',
+      kind: TitleKind.fromName(json['kind'] as String?),
+      sizeBytes: sizeBytes,
+      sizeDisplay: (json['sizeDisplay'] as String?) ?? formatByteSize(sizeBytes),
+      titleId: (json['titleId'] as String?) ?? '未知',
+      version: (json['version'] as String?) ?? '未知',
+      status: TaskStatus.failed,
+      progress: 0.0,
+      selected: true,
+      containerFormat: ContainerFormat.fromName(json['containerFormat'] as String?),
+      encryption: EncryptionState.fromName(json['encryption'] as String?),
+      errorMessage: json['errorMessage'] as String?,
+      outputPath: json['outputPath'] as String?,
     );
   }
 }
@@ -145,6 +312,29 @@ class OutputConfig {
       organizeByKind: organizeByKind ?? this.organizeByKind,
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'format': format.name,
+      'outputDirectory': outputDirectory,
+      'keepOriginal': true,
+      'verifyOutput': verifyOutput,
+      'organizeByKind': organizeByKind,
+    };
+  }
+
+  factory OutputConfig.fromJson(Map<String, dynamic> json) {
+    final dir = (json['outputDirectory'] as String?)?.trim();
+    return OutputConfig(
+      format: OutputFormat.fromName(json['format'] as String?),
+      outputDirectory: (dir != null && dir.isNotEmpty)
+          ? dir
+          : r'D:\3DS\Decrypted',
+      keepOriginal: true,
+      verifyOutput: (json['verifyOutput'] as bool?) ?? true,
+      organizeByKind: (json['organizeByKind'] as bool?) ?? false,
+    );
+  }
 }
 
 class BatchProgressSummary {
@@ -180,6 +370,7 @@ class HistoryRecord {
     required this.durationText,
     required this.details,
     this.failedTasks = const [],
+    this.logLines = const [],
   });
 
   final String id;
@@ -192,4 +383,59 @@ class HistoryRecord {
   final String durationText;
   final String details;
   final List<BatchTask> failedTasks;
+  final List<String> logLines;
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'batchTime': batchTime,
+      'successCount': successCount,
+      'failedCount': failedCount,
+      'cancelledCount': cancelledCount,
+      'outputDirectory': outputDirectory,
+      'formatLabel': formatLabel,
+      'durationText': durationText,
+      'details': details,
+      'failedTasks': failedTasks.map((t) => t.toHistoryJson()).toList(),
+      'logLines': logLines,
+    };
+  }
+
+  factory HistoryRecord.fromJson(Map<String, dynamic> json) {
+    final rawFailed = json['failedTasks'];
+    final failed = <BatchTask>[];
+    if (rawFailed is List) {
+      for (final item in rawFailed) {
+        if (item is Map<String, dynamic>) {
+          failed.add(BatchTask.fromHistoryJson(item));
+        } else if (item is Map) {
+          failed.add(
+            BatchTask.fromHistoryJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+
+    final rawLogs = json['logLines'];
+    final logs = <String>[];
+    if (rawLogs is List) {
+      for (final entry in rawLogs) {
+        if (entry is String) logs.add(entry);
+      }
+    }
+
+    return HistoryRecord(
+      id: (json['id'] as String?) ?? '',
+      batchTime: (json['batchTime'] as String?) ?? '未知时间',
+      successCount: (json['successCount'] as num?)?.toInt() ?? 0,
+      failedCount: (json['failedCount'] as num?)?.toInt() ?? 0,
+      cancelledCount: (json['cancelledCount'] as num?)?.toInt() ?? 0,
+      outputDirectory: (json['outputDirectory'] as String?) ?? '',
+      formatLabel: (json['formatLabel'] as String?) ?? '自动识别（推荐）',
+      durationText: (json['durationText'] as String?) ?? '--:--:--',
+      details: (json['details'] as String?) ?? '',
+      failedTasks: failed,
+      logLines: logs,
+    );
+  }
 }

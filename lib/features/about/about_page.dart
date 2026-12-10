@@ -24,14 +24,14 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Batch CIA CCI Decryptor 桌面端（M1 界面预览版本 v0.1.0）',
+            'Batch CIA CCI Decryptor 桌面端（M2 文件与任务管理阶段 v0.2.0）',
             style: TextStyle(fontSize: 13.5, color: colors.textSecondary),
           ),
           const SizedBox(height: 16),
           _AboutCard(
             title: '项目信息与边界',
             children: const [
-              _InfoLine(label: '当前版本', value: 'v0.1.0 (M1 UI 预览)'),
+              _InfoLine(label: '当前版本', value: 'v0.2.0 (M2 文件与任务管理)'),
               _InfoLine(
                 label: '项目仓库',
                 value: 'https://github.com/leewithbass/decryptor',

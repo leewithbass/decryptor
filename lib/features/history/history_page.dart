@@ -28,18 +28,44 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '任务记录',
-            style: TextStyle(
-              fontSize: 25,
-              fontWeight: FontWeight.w700,
-              color: colors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '查看历史批次处理结果、输出目录及失败任务重入（当前展示 M1 模拟数据）',
-            style: TextStyle(fontSize: 13.5, color: colors.textSecondary),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '任务记录',
+                      style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '历史批次处理结果自动持久化在本地，支持日志导出与失败任务重新加入',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (records.isNotEmpty)
+                Button(
+                  onPressed: () => _confirmClearHistory(context),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(FluentIcons.delete, size: 14),
+                      SizedBox(width: 6),
+                      Text('清空记录'),
+                    ],
+                  ),
+                ),
+            ],
           ),
           if (_notice != null) ...[
             const SizedBox(height: 12),
@@ -52,31 +78,107 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
           ],
           const SizedBox(height: 16),
           Expanded(
-            child: ListView.separated(
-              itemCount: records.length,
-              separatorBuilder: (context, index) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                final item = records[index];
-                return _HistoryCard(
-                  record: item,
-                  onViewDetails: () => _showHistoryDetails(context, item),
-                  onExportLog: () {
-                    setState(() {
-                      _notice =
-                          'M1 模拟模式：批次 ${item.batchTime} 的日志导出将在 M2/M3 持久化阶段实现。';
-                    });
-                  },
-                  onRequeueFailed: item.failedTasks.isEmpty
-                      ? null
-                      : () {
-                          ref
-                              .read(batchControllerProvider.notifier)
-                              .requeueTasks(item.failedTasks);
-                          widget.onNavigateToBatch();
+            child: records.isEmpty
+                ? Container(
+                    decoration: BoxDecoration(
+                      color: colors.cardSurface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: colors.cardBorder),
+                    ),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            FluentIcons.history,
+                            size: 36,
+                            color: colors.textSecondary.withValues(alpha: 0.7),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            '暂无批次历史记录',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: colors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'M3 接入原生解密后，每次批次运行结果将自动保存于此并跨重启恢复。',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: records.length,
+                    separatorBuilder: (context, index) =>
+                        const SizedBox(height: 12),
+                    itemBuilder: (context, index) {
+                      final item = records[index];
+                      return _HistoryCard(
+                        record: item,
+                        onViewDetails: () => _showHistoryDetails(context, item),
+                        onOpenOutputDir: () async {
+                          final ok = await ref
+                              .read(platformShellServiceProvider)
+                              .openDirectory(item.outputDirectory);
+                          if (!ok && mounted) {
+                            setState(() {
+                              _notice =
+                                  '无法打开目录（可能不存在）：${item.outputDirectory}';
+                            });
+                          }
                         },
-                );
-              },
-            ),
+                        onExportLog: () async {
+                          final exported = await ref
+                              .read(historyControllerProvider.notifier)
+                              .exportLogWithPicker(item);
+                          if (exported != null && mounted) {
+                            setState(() {
+                              _notice = '已导出日志至：$exported';
+                            });
+                          }
+                        },
+                        onRequeueFailed: item.failedTasks.isEmpty
+                            ? null
+                            : () async {
+                                await ref
+                                    .read(batchControllerProvider.notifier)
+                                    .requeueTasks(item.failedTasks);
+                                widget.onNavigateToBatch();
+                              },
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmClearHistory(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => ContentDialog(
+        title: const Text('确认清空任务记录'),
+        content: const Text('将清空本地保存的历史批次列表，不会删除磁盘上的任何 ROM 或输出文件。'),
+        actions: [
+          Button(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.of(context).pop();
+              await ref.read(historyControllerProvider.notifier).clearHistory();
+            },
+            child: const Text('确认清空'),
           ),
         ],
       ),
@@ -92,7 +194,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('输出目录：${record.outputDirectory}'),
+            SelectableText('输出目录：${record.outputDirectory}'),
             const SizedBox(height: 6),
             Text('输出格式：${record.formatLabel}'),
             const SizedBox(height: 6),
@@ -120,12 +222,14 @@ class _HistoryCard extends StatelessWidget {
   const _HistoryCard({
     required this.record,
     required this.onViewDetails,
+    required this.onOpenOutputDir,
     required this.onExportLog,
     this.onRequeueFailed,
   });
 
   final HistoryRecord record;
   final VoidCallback onViewDetails;
+  final VoidCallback onOpenOutputDir;
   final VoidCallback onExportLog;
   final VoidCallback? onRequeueFailed;
 
@@ -202,6 +306,10 @@ class _HistoryCard extends StatelessWidget {
               Button(
                 onPressed: onViewDetails,
                 child: const Text('查看详情'),
+              ),
+              Button(
+                onPressed: onOpenOutputDir,
+                child: const Text('打开输出目录'),
               ),
               Button(
                 onPressed: onExportLog,

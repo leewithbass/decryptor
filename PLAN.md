@@ -116,7 +116,7 @@ project/
 
   M1                      Flutter 初始化、主题、主界面、模拟数据    与参考图布局一致，窗口缩放正常          已完成（初始 `1200×800` / 最小 `760×580`，测试与 Windows 构建通过）
 
-  M2                      文件导入、任务模型、JSON、历史记录        多文件/目录/拖拽与导入导出测试通过      待开始
+  M2                      文件导入、任务模型、JSON、历史记录        多文件/目录/拖拽与导入导出测试通过      已完成（头文件解析、扫描去重、JSON 清单与历史持久化测试通过）
 
   M3                      原生核心库化、FFI、真实文件解析与处理     无外部 CLI，合法测试样本与原工具结果一致或差异可解释  待开始（存在 M0 合规/许可待决策项）
 
@@ -156,3 +156,8 @@ M0 已完成审计（详见 `docs/M0-audit-report.md` 与 `THIRD_PARTY_NOTICES.m
   - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
   - `flutter test test/m1_ui_test.dart`：3/3 用例通过（验证 `1200×800` 参考图布局、环形/条形总进度同源数值 `33%`、`1200×800`/`900×680`/`760×580` 缩放无溢出、窄窗口自动隐藏 Title ID、导航切换、清空确认与模拟开始/取消）。
   - `flutter build windows --debug`：成功编译 `build\windows\x64\runner\Debug\batch_cia_cci_decryptor.exe`。
+- **M2（2026-12-10）**：
+  - 新增并锁定依赖：`file_selector ^1.1.0`、`desktop_drop ^0.8.4`、`path_provider ^2.1.6`、`ffi ^2.2.0`、`path ^1.9.1`（已提交 `pubspec.lock`）。
+  - `flutter analyze`：`No issues found!`（0 错误 0 警告）。
+  - `flutter test`：8/8 用例通过（覆盖合成 CIA/CCI/3DS 头解析与加密标志判定、损坏/截断/未知类型拒绝、中文与空格路径扫描、去重与符号链接循环保护、输出目录可写/空间/冲突预检、JSON `schemaVersion=1` 导出导入与状态重置、`history.json` 原子写入与跨重启加载、UI 布局与重入交互）。
+  - Windows 桌面构建说明：因引入了使用 Windows 插件符号链接的 `file_selector` / `desktop_drop` / `path_provider`，本机需在 Windows「设置 → 系统 → 开发者选项」开启 **开发人员模式 (Developer Mode)** 后方可重新执行 `flutter build windows`。

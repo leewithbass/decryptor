@@ -12,6 +12,11 @@ dependencies:
   fluent_ui: ^4.18.1
   flutter_riverpod: ^3.5.0
   window_manager: ^0.7.2
+  file_selector: ^1.1.0
+  desktop_drop: ^0.8.4
+  path_provider: ^2.1.6
+  ffi: ^2.2.0
+  path: ^1.9.1
 
 dev_dependencies:
   flutter_test:

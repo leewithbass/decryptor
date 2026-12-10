@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
+import '../../domain/batch_models.dart';
 import 'batch_controller.dart';
 import 'widgets/batch_toolbar.dart';
 import 'widgets/output_config_card.dart';
@@ -20,6 +21,19 @@ class BatchPage extends ConsumerWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compactHeight = constraints.maxHeight < 600;
+
+        final tableWidget = TaskTableCard(
+          tasks: state.tasks,
+          isRunning: state.isRunning,
+          isScanning: state.isScanning,
+          onToggleAll: controller.toggleAllSelected,
+          onToggleTask: controller.toggleTaskSelected,
+          onRetryTask: controller.retryTask,
+          onRemoveTask: controller.removeTask,
+          onRevealLocation: controller.revealTaskLocation,
+          onAddFiles: controller.pickAndAddFiles,
+          onDropPaths: controller.importPaths,
+        );
 
         final pageBody = Padding(
           padding: const EdgeInsets.fromLTRB(26, 16, 26, 18),
@@ -48,59 +62,51 @@ class BatchPage extends ConsumerWidget {
                 InfoBar(
                   title: const Text('提示'),
                   content: Text(state.bannerMessage!),
-                  severity: InfoBarSeverity.info,
+                  severity: state.lastInvalidFiles.isNotEmpty
+                      ? InfoBarSeverity.warning
+                      : InfoBarSeverity.info,
                   isLong: false,
+                  action: state.lastInvalidFiles.isNotEmpty
+                      ? Button(
+                          onPressed: () => _showInvalidFilesDialog(
+                            context,
+                            state.lastInvalidFiles,
+                          ),
+                          child: const Text('查看无效文件'),
+                        )
+                      : null,
                   onClose: controller.dismissBanner,
                 ),
               ],
               const SizedBox(height: 16),
               BatchToolbar(
-                isRunning: state.isRunning,
+                isRunning: state.isRunning || state.isScanning,
                 hasTasks: state.tasks.isNotEmpty,
-                onAddFiles: controller.addMockFiles,
-                onAddDirectory: controller.addMockDirectory,
-                onImportTasks: controller.importMockTasks,
-                onExportTasks: controller.exportMockTasks,
+                onAddFiles: controller.pickAndAddFiles,
+                onAddDirectory: controller.pickAndAddDirectory,
+                onImportTasks: controller.pickAndImportManifest,
+                onExportTasks: controller.pickAndExportManifest,
                 onClearList: () => _confirmClearList(context, controller),
               ),
               const SizedBox(height: 14),
               if (compactHeight)
-                SizedBox(
-                  height: 220,
-                  child: TaskTableCard(
-                    tasks: state.tasks,
-                    isRunning: state.isRunning,
-                    onToggleAll: controller.toggleAllSelected,
-                    onToggleTask: controller.toggleTaskSelected,
-                    onRetryTask: controller.retryTask,
-                    onRemoveTask: controller.removeTask,
-                    onAddFiles: controller.addMockFiles,
-                  ),
-                )
+                SizedBox(height: 220, child: tableWidget)
               else
-                Expanded(
-                  child: TaskTableCard(
-                    tasks: state.tasks,
-                    isRunning: state.isRunning,
-                    onToggleAll: controller.toggleAllSelected,
-                    onToggleTask: controller.toggleTaskSelected,
-                    onRetryTask: controller.retryTask,
-                    onRemoveTask: controller.removeTask,
-                    onAddFiles: controller.addMockFiles,
-                  ),
-                ),
+                Expanded(child: tableWidget),
               const SizedBox(height: 14),
               OutputConfigCard(
                 config: state.outputConfig,
                 isRunning: state.isRunning,
+                preflight: state.preflight,
                 onFormatChanged: controller.setOutputFormat,
                 onDirectoryChanged: controller.setOutputDirectory,
+                onPickDirectory: controller.pickOutputDirectory,
               ),
               const SizedBox(height: 14),
               _PrimaryActionsRow(
                 isRunning: state.isRunning,
                 onStartOrCancel: controller.startOrCancelBatch,
-                onOpenOutputDir: controller.notifyOpenOutputDirectory,
+                onOpenOutputDir: controller.openOutputDirectory,
               ),
               const SizedBox(height: 14),
               TotalProgressCard(summary: state.summary),
@@ -113,6 +119,45 @@ class BatchPage extends ConsumerWidget {
         }
         return pageBody;
       },
+    );
+  }
+
+  Future<void> _showInvalidFilesDialog(
+    BuildContext context,
+    List<InvalidFileReport> invalidFiles,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => ContentDialog(
+        title: Text('以下 ${invalidFiles.length} 个文件未能加入队列'),
+        content: SizedBox(
+          width: 480,
+          height: 240,
+          child: ListView.separated(
+            itemCount: invalidFiles.length,
+            separatorBuilder: (context, index) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final item = invalidFiles[index];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    item.path,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  Text('原因：${item.reason}'),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
     );
   }
 

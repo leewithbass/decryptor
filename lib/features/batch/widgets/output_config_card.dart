@@ -8,14 +8,18 @@ class OutputConfigCard extends StatefulWidget {
     super.key,
     required this.config,
     required this.isRunning,
+    this.preflight,
     required this.onFormatChanged,
     required this.onDirectoryChanged,
+    required this.onPickDirectory,
   });
 
   final OutputConfig config;
   final bool isRunning;
+  final OutputPreflightResult? preflight;
   final ValueChanged<OutputFormat> onFormatChanged;
   final ValueChanged<String> onDirectoryChanged;
+  final VoidCallback onPickDirectory;
 
   @override
   State<OutputConfigCard> createState() => _OutputConfigCardState();
@@ -48,6 +52,7 @@ class _OutputConfigCardState extends State<OutputConfigCard> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final preflight = widget.preflight;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
@@ -111,7 +116,7 @@ class _OutputConfigCardState extends State<OutputConfigCard> {
                 child: TextBox(
                   controller: _dirController,
                   enabled: !widget.isRunning,
-                  onChanged: widget.onDirectoryChanged,
+                  onSubmitted: widget.onDirectoryChanged,
                   prefix: Padding(
                     padding: const EdgeInsets.only(left: 10, right: 4),
                     child: Icon(
@@ -122,9 +127,8 @@ class _OutputConfigCardState extends State<OutputConfigCard> {
                   ),
                   suffix: IconButton(
                     icon: const Icon(FluentIcons.folder, size: 15),
-                    onPressed: widget.isRunning
-                        ? null
-                        : () => _showPickDirectoryInfo(context),
+                    onPressed:
+                        widget.isRunning ? null : widget.onPickDirectory,
                   ),
                 ),
               );
@@ -182,25 +186,47 @@ class _OutputConfigCardState extends State<OutputConfigCard> {
               ),
             ],
           ),
+          if (preflight != null) ...[
+            const SizedBox(height: 8),
+            _PreflightNotice(preflight: preflight),
+          ],
         ],
       ),
     );
   }
+}
 
-  Future<void> _showPickDirectoryInfo(BuildContext context) {
-    return showDialog<void>(
-      context: context,
-      builder: (context) => ContentDialog(
-        title: const Text('选择输出目录'),
-        content: const Text(
-          '当前处于 M1 界面预览阶段，可在输入框直接修改路径；原生目录选择器将在 M2 阶段接入。',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('知道了'),
-          ),
-        ],
+class _PreflightNotice extends StatelessWidget {
+  const _PreflightNotice({required this.preflight});
+
+  final OutputPreflightResult preflight;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    if (!preflight.writable) {
+      return Text(
+        preflight.errorMessage ?? '输出目录不可写',
+        style: TextStyle(fontSize: 12, color: colors.dangerRed),
+      );
+    }
+
+    final parts = <String>['输出目录可写'];
+    if (preflight.freeBytes != null) {
+      parts.add('可用空间 ${formatByteSize(preflight.freeBytes!)}');
+    }
+    if (preflight.conflictingNames.isNotEmpty) {
+      parts.add(
+        '检测到 ${preflight.conflictingNames.length} 个同名已存在输出（处理时将跳过或提示，不覆盖已有文件）',
+      );
+    }
+    return Text(
+      parts.join(' · '),
+      style: TextStyle(
+        fontSize: 12,
+        color: preflight.conflictingNames.isNotEmpty
+            ? colors.warningAmber
+            : colors.textSecondary,
       ),
     );
   }

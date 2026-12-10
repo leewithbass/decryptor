@@ -1,84 +1,165 @@
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../../../app/theme.dart';
 import '../../../domain/batch_models.dart';
 
-class TaskTableCard extends StatelessWidget {
+class TaskTableCard extends StatefulWidget {
   const TaskTableCard({
     super.key,
     required this.tasks,
     required this.isRunning,
+    required this.isScanning,
     required this.onToggleAll,
     required this.onToggleTask,
     required this.onRetryTask,
     required this.onRemoveTask,
+    required this.onRevealLocation,
     required this.onAddFiles,
+    required this.onDropPaths,
   });
 
   final List<BatchTask> tasks;
   final bool isRunning;
+  final bool isScanning;
   final ValueChanged<bool?> onToggleAll;
   final void Function(String id, bool selected) onToggleTask;
   final ValueChanged<String> onRetryTask;
   final ValueChanged<String> onRemoveTask;
+  final ValueChanged<BatchTask> onRevealLocation;
   final VoidCallback onAddFiles;
+  final ValueChanged<List<String>> onDropPaths;
+
+  @override
+  State<TaskTableCard> createState() => _TaskTableCardState();
+}
+
+class _TaskTableCardState extends State<TaskTableCard> {
+  bool _dragging = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.cardSurface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: colors.cardBorder),
-      ),
-      child: tasks.isEmpty
-          ? _EmptyDropZone(isRunning: isRunning, onAddFiles: onAddFiles)
-          : LayoutBuilder(
-              builder: (context, constraints) {
-                final showTitleId = constraints.maxWidth >= 740;
-                final showSize = constraints.maxWidth >= 560;
+    return DropTarget(
+      enable: !widget.isRunning,
+      onDragEntered: (_) {
+        if (!mounted) return;
+        setState(() => _dragging = true);
+      },
+      onDragExited: (_) {
+        if (!mounted) return;
+        setState(() => _dragging = false);
+      },
+      onDragDone: (details) {
+        if (mounted) {
+          setState(() => _dragging = false);
+        }
+        final paths = details.files
+            .map((item) => item.path)
+            .where((p) => p.isNotEmpty)
+            .toList();
+        if (paths.isNotEmpty) {
+          widget.onDropPaths(paths);
+        }
+      },
+      child: Stack(
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              color: colors.cardSurface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _dragging ? colors.accentBlue : colors.cardBorder,
+                width: _dragging ? 1.8 : 1.0,
+              ),
+            ),
+            child: widget.tasks.isEmpty
+                ? _EmptyDropZone(
+                    isRunning: widget.isRunning || widget.isScanning,
+                    isDragging: _dragging,
+                    onAddFiles: widget.onAddFiles,
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final showTitleId = constraints.maxWidth >= 740;
+                      final showSize = constraints.maxWidth >= 560;
 
-                return Column(
-                  children: [
-                    _TableHeaderRow(
-                      tasks: tasks,
-                      isRunning: isRunning,
-                      showSize: showSize,
-                      showTitleId: showTitleId,
-                      onToggleAll: onToggleAll,
-                    ),
-                    Container(height: 1, color: colors.subtleDivider),
-                    Expanded(
-                      child: ListView.separated(
-                        padding: EdgeInsets.zero,
-                        itemCount: tasks.length,
-                        separatorBuilder: (context, index) => Container(
-                          height: 1,
-                          color: colors.subtleDivider,
-                        ),
-                        itemBuilder: (context, index) {
-                          final task = tasks[index];
-                          return _TaskRow(
-                            task: task,
-                            isRunning: isRunning,
+                      return Column(
+                        children: [
+                          _TableHeaderRow(
+                            tasks: widget.tasks,
+                            isRunning: widget.isRunning,
                             showSize: showSize,
                             showTitleId: showTitleId,
-                            onToggle: (v) =>
-                                onToggleTask(task.id, v ?? false),
-                            onShowDetails: () =>
-                                _showTaskDetailsDialog(context, task),
-                            onRetry: () => onRetryTask(task.id),
-                            onRemove: () => onRemoveTask(task.id),
-                          );
-                        },
+                            onToggleAll: widget.onToggleAll,
+                          ),
+                          Container(height: 1, color: colors.subtleDivider),
+                          Expanded(
+                            child: ListView.separated(
+                              padding: EdgeInsets.zero,
+                              itemCount: widget.tasks.length,
+                              separatorBuilder: (context, index) => Container(
+                                height: 1,
+                                color: colors.subtleDivider,
+                              ),
+                              itemBuilder: (context, index) {
+                                final task = widget.tasks[index];
+                                return _TaskRow(
+                                  task: task,
+                                  isRunning: widget.isRunning,
+                                  showSize: showSize,
+                                  showTitleId: showTitleId,
+                                  onToggle: (v) =>
+                                      widget.onToggleTask(task.id, v ?? false),
+                                  onShowDetails: () =>
+                                      _showTaskDetailsDialog(context, task),
+                                  onRevealLocation: () =>
+                                      widget.onRevealLocation(task),
+                                  onRetry: () => widget.onRetryTask(task.id),
+                                  onRemove: () => widget.onRemoveTask(task.id),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+          if (_dragging && widget.tasks.isNotEmpty)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: colors.accentBlue.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.cardSurface,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: colors.accentBlue),
+                    ),
+                    child: Text(
+                      '释放即可导入 CIA / CCI / 3DS 文件或目录',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.accentBlue,
                       ),
                     ),
-                  ],
-                );
-              },
+                  ),
+                ),
+              ),
             ),
+        ],
+      ),
     );
   }
 
@@ -92,7 +173,9 @@ class TaskTableCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _DetailRow(label: '文件路径', value: task.path),
+            _DetailRow(label: '容器格式', value: task.containerFormat.label),
             _DetailRow(label: '识别类型', value: task.kind.label),
+            _DetailRow(label: '加密状态', value: task.encryption.label),
             _DetailRow(label: '文件大小', value: task.sizeDisplay),
             _DetailRow(label: 'Title ID', value: task.titleId),
             _DetailRow(label: '版本信息', value: task.version),
@@ -108,6 +191,13 @@ class TaskTableCard extends StatelessWidget {
           ],
         ),
         actions: [
+          Button(
+            onPressed: () {
+              Navigator.of(context).pop();
+              widget.onRevealLocation(task);
+            },
+            child: const Text('打开所在位置'),
+          ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(),
             child: const Text('关闭'),
@@ -154,47 +244,61 @@ class _DetailRow extends StatelessWidget {
 class _EmptyDropZone extends StatelessWidget {
   const _EmptyDropZone({
     required this.isRunning,
+    required this.isDragging,
     required this.onAddFiles,
   });
 
   final bool isRunning;
+  final bool isDragging;
   final VoidCallback onAddFiles;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              FluentIcons.folder,
-              size: 36,
-              color: colors.textSecondary.withValues(alpha: 0.7),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '将 CIA / CCI / 3DS 文件或目录拖拽到此处',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: colors.textPrimary,
+    return Container(
+      decoration: isDragging
+          ? BoxDecoration(
+              color: colors.accentBlue.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(10),
+            )
+          : null,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                FluentIcons.folder,
+                size: 36,
+                color: isDragging
+                    ? colors.accentBlue
+                    : colors.textSecondary.withValues(alpha: 0.7),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '支持多选文件、目录递归导入与 JSON 任务恢复（拖拽与真实文件选择将在 M2 接入）',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
-            ),
-            const SizedBox(height: 14),
-            Button(
-              onPressed: isRunning ? null : onAddFiles,
-              child: const Text('添加示例任务'),
-            ),
-          ],
+              const SizedBox(height: 12),
+              Text(
+                isDragging
+                    ? '释放鼠标以添加文件或目录'
+                    : '将 CIA / CCI / 3DS 文件或目录拖拽到此处',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: isDragging ? colors.accentBlue : colors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '支持多选文件、目录递归导入、自动去重与文件头校验；或点击上方「添加文件」',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
+              ),
+              const SizedBox(height: 14),
+              Button(
+                onPressed: isRunning ? null : onAddFiles,
+                child: const Text('添加文件'),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -270,6 +374,7 @@ class _TaskRow extends StatefulWidget {
     required this.showTitleId,
     required this.onToggle,
     required this.onShowDetails,
+    required this.onRevealLocation,
     required this.onRetry,
     required this.onRemove,
   });
@@ -280,6 +385,7 @@ class _TaskRow extends StatefulWidget {
   final bool showTitleId;
   final ValueChanged<bool?> onToggle;
   final VoidCallback onShowDetails;
+  final VoidCallback onRevealLocation;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
 
@@ -317,7 +423,8 @@ class _TaskRowState extends State<_TaskRow> {
           Expanded(
             flex: 5,
             child: Tooltip(
-              message: task.path,
+              message:
+                  '${task.path}\n格式: ${task.containerFormat.label} · 加密: ${task.encryption.label}',
               child: Text(
                 task.fileName,
                 maxLines: 1,
@@ -411,6 +518,11 @@ class _TaskRowState extends State<_TaskRow> {
                           leading: const Icon(FluentIcons.info, size: 14),
                           text: const Text('查看详情'),
                           onPressed: widget.onShowDetails,
+                        ),
+                        MenuFlyoutItem(
+                          leading: const Icon(FluentIcons.folder, size: 14),
+                          text: const Text('打开所在位置'),
+                          onPressed: widget.onRevealLocation,
                         ),
                         MenuFlyoutItem(
                           leading: const Icon(FluentIcons.refresh, size: 14),

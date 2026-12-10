@@ -1,37 +1,64 @@
-import 'dart:async';
-
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/batch_models.dart';
+import '../../services/file_scan_service.dart';
+import '../../services/platform_shell_service.dart';
+import '../../services/task_manifest_service.dart';
+
+final fileScanServiceProvider = Provider<FileScanService>(
+  (ref) => FileScanService(),
+);
+
+final taskManifestServiceProvider = Provider<TaskManifestService>(
+  (ref) => TaskManifestService(scanService: ref.read(fileScanServiceProvider)),
+);
+
+final platformShellServiceProvider = Provider<PlatformShellService>(
+  (ref) => const PlatformShellService(),
+);
 
 class BatchState {
   const BatchState({
     required this.tasks,
     required this.outputConfig,
     required this.isRunning,
+    required this.isScanning,
     required this.summary,
+    this.preflight,
+    this.lastInvalidFiles = const [],
     this.bannerMessage,
   });
 
   final List<BatchTask> tasks;
   final OutputConfig outputConfig;
   final bool isRunning;
+  final bool isScanning;
   final BatchProgressSummary summary;
+  final OutputPreflightResult? preflight;
+  final List<InvalidFileReport> lastInvalidFiles;
   final String? bannerMessage;
 
   BatchState copyWith({
     List<BatchTask>? tasks,
     OutputConfig? outputConfig,
     bool? isRunning,
+    bool? isScanning,
     BatchProgressSummary? summary,
+    OutputPreflightResult? preflight,
+    List<InvalidFileReport>? lastInvalidFiles,
     String? bannerMessage,
     bool clearBanner = false,
+    bool clearPreflight = false,
   }) {
     return BatchState(
       tasks: tasks ?? this.tasks,
       outputConfig: outputConfig ?? this.outputConfig,
       isRunning: isRunning ?? this.isRunning,
+      isScanning: isScanning ?? this.isScanning,
       summary: summary ?? this.summary,
+      preflight: clearPreflight ? null : (preflight ?? this.preflight),
+      lastInvalidFiles: lastInvalidFiles ?? this.lastInvalidFiles,
       bannerMessage: clearBanner ? null : (bannerMessage ?? this.bannerMessage),
     );
   }
@@ -42,77 +69,33 @@ final batchControllerProvider = NotifierProvider<BatchController, BatchState>(
 );
 
 class BatchController extends Notifier<BatchState> {
-  Timer? _simTimer;
-  int _mockSequence = 1;
-
   @override
   BatchState build() {
-    ref.onDispose(() => _simTimer?.cancel());
-
-    final initialTasks = _initialMockTasks();
-    return BatchState(
-      tasks: initialTasks,
-      outputConfig: const OutputConfig(),
+    return const BatchState(
+      tasks: [],
+      outputConfig: OutputConfig(),
       isRunning: false,
-      summary: const BatchProgressSummary(
-        progressFraction: 0.33,
-        completedCount: 1,
-        totalCount: 3,
-        etaText: '00:02:48',
-        finishTimeText: '07:38',
-        finishRelativeText: '(约 2 分 48 秒)',
+      isScanning: false,
+      summary: BatchProgressSummary(
+        progressFraction: 0.0,
+        completedCount: 0,
+        totalCount: 0,
+        etaText: '--:--:--',
+        finishTimeText: '--:--',
+        finishRelativeText: '(暂无任务)',
       ),
     );
   }
 
-  static List<BatchTask> _initialMockTasks() {
-    return const [
-      BatchTask(
-        id: 'mock-1',
-        path: r'D:\3DS\ROMs\Pokemon_X.cia',
-        fileName: 'Pokemon_X.cia',
-        kind: TitleKind.base,
-        sizeBytes: 1932735283,
-        sizeDisplay: '1.8 GB',
-        titleId: '0004000000055E00',
-        version: 'v0',
-        status: TaskStatus.completed,
-        progress: 1.0,
-        selected: true,
-        outputPath: r'D:\3DS\Decrypted\Pokemon_X-decrypted.cci',
-      ),
-      BatchTask(
-        id: 'mock-2',
-        path: r'D:\3DS\ROMs\Pokemon_X_Update.cia',
-        fileName: 'Pokemon_X_Update.cia',
-        kind: TitleKind.update,
-        sizeBytes: 268435456,
-        sizeDisplay: '256 MB',
-        titleId: '0004000E00055E00',
-        version: 'v5120',
-        status: TaskStatus.processing,
-        progress: 0.65,
-        selected: true,
-      ),
-      BatchTask(
-        id: 'mock-3',
-        path: r'D:\3DS\ROMs\Pokemon_X_DLC.cia',
-        fileName: 'Pokemon_X_DLC.cia',
-        kind: TitleKind.dlc,
-        sizeBytes: 134217728,
-        sizeDisplay: '128 MB',
-        titleId: '0004008C00055E00',
-        version: 'v1024',
-        status: TaskStatus.waiting,
-        progress: 0.0,
-        selected: false,
-      ),
-    ];
-  }
+  FileScanService get _scanService => ref.read(fileScanServiceProvider);
+  TaskManifestService get _manifestService =>
+      ref.read(taskManifestServiceProvider);
+  PlatformShellService get _shellService =>
+      ref.read(platformShellServiceProvider);
 
   void dismissBanner() {
-    if (state.bannerMessage != null) {
-      state = state.copyWith(clearBanner: true);
+    if (state.bannerMessage != null || state.lastInvalidFiles.isNotEmpty) {
+      state = state.copyWith(clearBanner: true, lastInvalidFiles: const []);
     }
   }
 
@@ -134,104 +117,163 @@ class BatchController extends Notifier<BatchState> {
     state = state.copyWith(tasks: updated);
   }
 
-  void addMockFiles() {
-    if (state.isRunning) return;
-    final index = _mockSequence++;
-    final sample = BatchTask(
-      id: 'mock-added-$index',
-      path: 'D:\\3DS\\ROMs\\Mario_Kart_7_$index.3ds',
-      fileName: 'Mario_Kart_7_$index.3ds',
-      kind: TitleKind.base,
-      sizeBytes: 1073741824,
-      sizeDisplay: '1.0 GB',
-      titleId: '0004000000030800',
-      version: 'v0',
-      status: TaskStatus.waiting,
-      progress: 0.0,
-      selected: true,
+  Future<void> pickAndAddFiles() async {
+    if (state.isRunning || state.isScanning) return;
+    final files = await openFiles(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: '3DS ROM / CIA 文件',
+          extensions: ['cia', 'cci', '3ds'],
+        ),
+      ],
+      confirmButtonText: '添加',
     );
-    final updated = [...state.tasks, sample];
-    state = state.copyWith(
-      tasks: updated,
-      summary: _computeSummary(updated, isRunning: false),
-      bannerMessage: 'M1 模拟模式：已添加示例文件 ${sample.fileName}（真实文件选择器将在 M2 接入）。',
-    );
+    if (files.isEmpty) return;
+    await importPaths(files.map((f) => f.path).toList());
   }
 
-  void addMockDirectory() {
-    if (state.isRunning) return;
-    final index = _mockSequence++;
-    final extra = [
-      BatchTask(
-        id: 'mock-dir-a-$index',
-        path: 'D:\\3DS\\ROMs\\MHXX\\Monster_Hunter_XX_$index.cci',
-        fileName: 'Monster_Hunter_XX_$index.cci',
-        kind: TitleKind.base,
-        sizeBytes: 2147483648,
-        sizeDisplay: '2.0 GB',
-        titleId: '0004000000197100',
-        version: 'v0',
-        status: TaskStatus.waiting,
-        progress: 0.0,
-        selected: true,
-      ),
-      BatchTask(
-        id: 'mock-dir-b-$index',
-        path: 'D:\\3DS\\ROMs\\MHXX\\Monster_Hunter_XX_Update_$index.cia',
-        fileName: 'Monster_Hunter_XX_Update_$index.cia',
-        kind: TitleKind.update,
-        sizeBytes: 314572800,
-        sizeDisplay: '300 MB',
-        titleId: '0004000E00197100',
-        version: 'v4112',
-        status: TaskStatus.waiting,
-        progress: 0.0,
-        selected: true,
-      ),
-    ];
-    final updated = [...state.tasks, ...extra];
-    state = state.copyWith(
-      tasks: updated,
-      summary: _computeSummary(updated, isRunning: false),
-      bannerMessage: 'M1 模拟模式：已模拟导入目录中的 2 个示例任务（真实目录递归扫描将在 M2 接入）。',
-    );
+  Future<void> pickAndAddDirectory() async {
+    if (state.isRunning || state.isScanning) return;
+    final directory = await getDirectoryPath(confirmButtonText: '导入目录');
+    if (directory == null || directory.isEmpty) return;
+    await importPaths([directory]);
   }
 
-  void importMockTasks() {
-    if (state.isRunning) return;
-    state = state.copyWith(
-      bannerMessage: 'M1 模拟模式：任务 JSON 导入（schemaVersion=1）将在 M2 阶段实现。',
-    );
+  Future<ImportReport?> importPaths(List<String> paths) async {
+    if (state.isRunning || paths.isEmpty) return null;
+
+    state = state.copyWith(isScanning: true);
+    try {
+      final existingKeys = {
+        for (final t in state.tasks) _scanService.normalizePathKey(t.path),
+      };
+      final report = await _scanService.scanMixedPaths(
+        paths,
+        existingPathKeys: existingKeys,
+      );
+
+      final updatedTasks = [...state.tasks, ...report.addedTasks];
+      final preflight = await _runPreflight(updatedTasks, state.outputConfig);
+
+      state = state.copyWith(
+        tasks: updatedTasks,
+        isScanning: false,
+        summary: _computeSummary(updatedTasks),
+        preflight: preflight,
+        lastInvalidFiles: report.invalidFiles,
+        bannerMessage: _formatImportSummary(report),
+      );
+      return report;
+    } catch (e) {
+      state = state.copyWith(
+        isScanning: false,
+        bannerMessage: '导入扫描失败：$e',
+      );
+      return null;
+    }
   }
 
-  void exportMockTasks() {
-    state = state.copyWith(
-      bannerMessage: 'M1 模拟模式：当前共有 ${state.tasks.length} 个任务，JSON 导出将在 M2 阶段实现。',
+  Future<void> pickAndImportManifest() async {
+    if (state.isRunning || state.isScanning) return;
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '任务清单 JSON', extensions: ['json']),
+      ],
+      confirmButtonText: '导入',
     );
+    if (file == null) return;
+    await importManifestFromFile(file.path);
+  }
+
+  Future<void> importManifestFromFile(String filePath) async {
+    if (state.isRunning) return;
+    state = state.copyWith(isScanning: true);
+    try {
+      final existingKeys = {
+        for (final t in state.tasks) _scanService.normalizePathKey(t.path),
+      };
+      final result = await _manifestService.importFromFile(
+        filePath,
+        existingPathKeys: existingKeys,
+      );
+
+      final updatedTasks = [...state.tasks, ...result.importReport.addedTasks];
+      final preflight = await _runPreflight(updatedTasks, result.outputConfig);
+
+      state = state.copyWith(
+        tasks: updatedTasks,
+        outputConfig: result.outputConfig,
+        isScanning: false,
+        summary: _computeSummary(updatedTasks),
+        preflight: preflight,
+        lastInvalidFiles: result.importReport.invalidFiles,
+        bannerMessage:
+            '清单导入完成（schemaVersion=1，已重新核验文件头并重置为等待状态）：${_formatImportSummary(result.importReport)}',
+      );
+    } on TaskManifestException catch (e) {
+      state = state.copyWith(
+        isScanning: false,
+        bannerMessage: '导入任务失败：${e.message}',
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isScanning: false,
+        bannerMessage: '导入任务失败：$e',
+      );
+    }
+  }
+
+  Future<void> pickAndExportManifest() async {
+    if (state.tasks.isEmpty) return;
+    final location = await getSaveLocation(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '任务清单 JSON', extensions: ['json']),
+      ],
+      suggestedName: 'decryptor-tasks.json',
+      confirmButtonText: '导出',
+    );
+    if (location == null) return;
+    await exportManifestToFile(location.path);
+  }
+
+  Future<void> exportManifestToFile(String filePath) async {
+    try {
+      await _manifestService.exportToFile(
+        filePath: filePath,
+        tasks: state.tasks,
+        outputConfig: state.outputConfig,
+      );
+      state = state.copyWith(
+        bannerMessage:
+            '已导出 ${state.tasks.length} 个任务至 $filePath（schemaVersion=1，不含任何密钥）。',
+      );
+    } catch (e) {
+      state = state.copyWith(bannerMessage: '导出任务失败：$e');
+    }
   }
 
   void clearTasks() {
     if (state.isRunning) return;
     state = state.copyWith(
       tasks: const [],
-      summary: const BatchProgressSummary(
-        progressFraction: 0.0,
-        completedCount: 0,
-        totalCount: 0,
-        etaText: '--:--:--',
-        finishTimeText: '--:--',
-        finishRelativeText: '(暂无运行任务)',
-      ),
+      summary: _computeSummary(const []),
+      clearPreflight: true,
+      lastInvalidFiles: const [],
       bannerMessage: '已清空列表（仅移除界面队列，未删除任何磁盘文件）。',
     );
   }
 
-  void removeTask(String id) {
+  Future<void> removeTask(String id) async {
     if (state.isRunning) return;
     final updated = state.tasks.where((t) => t.id != id).toList();
+    final preflight = updated.isEmpty
+        ? null
+        : await _runPreflight(updated, state.outputConfig);
     state = state.copyWith(
       tasks: updated,
-      summary: _computeSummary(updated, isRunning: false),
+      summary: _computeSummary(updated),
+      preflight: preflight,
+      clearPreflight: updated.isEmpty,
     );
   }
 
@@ -244,168 +286,121 @@ class BatchController extends Notifier<BatchState> {
             status: TaskStatus.waiting,
             progress: 0.0,
             selected: true,
+            clearError: true,
           )
         else
           t,
     ];
     state = state.copyWith(
       tasks: updated,
-      summary: _computeSummary(updated, isRunning: false),
+      summary: _computeSummary(updated),
     );
   }
 
-  void requeueTasks(List<BatchTask> tasks) {
+  Future<void> requeueTasks(List<BatchTask> tasks) async {
     if (state.isRunning || tasks.isEmpty) return;
-    final existingPaths = state.tasks.map((t) => t.path).toSet();
-    final additions = <BatchTask>[];
-    for (final task in tasks) {
-      if (!existingPaths.contains(task.path)) {
-        additions.add(
-          task.copyWith(
-            id: 'requeue-${_mockSequence++}',
-            status: TaskStatus.waiting,
-            progress: 0.0,
-            selected: true,
-          ),
-        );
-      }
+    await importPaths(tasks.map((t) => t.path).toList());
+  }
+
+  Future<void> setOutputFormat(OutputFormat format) async {
+    if (state.isRunning) return;
+    final nextConfig = state.outputConfig.copyWith(format: format);
+    final preflight = state.tasks.isEmpty
+        ? null
+        : await _runPreflight(state.tasks, nextConfig);
+    state = state.copyWith(
+      outputConfig: nextConfig,
+      preflight: preflight,
+      clearPreflight: state.tasks.isEmpty,
+    );
+  }
+
+  Future<void> pickOutputDirectory() async {
+    if (state.isRunning) return;
+    final selectedDir = await getDirectoryPath(
+      initialDirectory: state.outputConfig.outputDirectory,
+      confirmButtonText: '选择输出目录',
+      canCreateDirectories: true,
+    );
+    if (selectedDir == null || selectedDir.isEmpty) return;
+    await setOutputDirectory(selectedDir);
+  }
+
+  Future<void> setOutputDirectory(String directory) async {
+    if (state.isRunning) return;
+    final nextConfig = state.outputConfig.copyWith(outputDirectory: directory);
+    final preflight = await _runPreflight(state.tasks, nextConfig);
+    state = state.copyWith(
+      outputConfig: nextConfig,
+      preflight: preflight,
+    );
+  }
+
+  Future<void> refreshOutputPreflight() async {
+    final preflight = await _runPreflight(state.tasks, state.outputConfig);
+    state = state.copyWith(preflight: preflight);
+  }
+
+  Future<void> openOutputDirectory() async {
+    final ok = await _shellService.openDirectory(
+      state.outputConfig.outputDirectory,
+    );
+    if (!ok) {
+      state = state.copyWith(
+        bannerMessage:
+            '输出目录尚不存在或无法打开：${state.outputConfig.outputDirectory}',
+      );
     }
-    final updated = [...state.tasks, ...additions];
-    state = state.copyWith(
-      tasks: updated,
-      summary: _computeSummary(updated, isRunning: false),
-      bannerMessage: additions.isEmpty
-          ? '所选失败任务已在当前列表中。'
-          : '已将 ${additions.length} 个任务重新加入队列并重置为等待状态。',
-    );
   }
 
-  void setOutputFormat(OutputFormat format) {
-    if (state.isRunning) return;
-    state = state.copyWith(
-      outputConfig: state.outputConfig.copyWith(format: format),
-    );
-  }
-
-  void setOutputDirectory(String directory) {
-    if (state.isRunning) return;
-    state = state.copyWith(
-      outputConfig: state.outputConfig.copyWith(outputDirectory: directory),
-    );
-  }
-
-  void notifyOpenOutputDirectory() {
-    state = state.copyWith(
-      bannerMessage:
-          'M1 模拟模式：目标输出目录为 ${state.outputConfig.outputDirectory}（系统文件夹打开将在 M2/M3 接入）。',
-    );
+  Future<void> revealTaskLocation(BatchTask task) async {
+    final target = task.outputPath ?? task.path;
+    final ok = await _shellService.revealFile(target);
+    if (!ok) {
+      state = state.copyWith(bannerMessage: '无法打开文件所在位置：$target');
+    }
   }
 
   void startOrCancelBatch() {
-    if (state.isRunning) {
-      _cancelBatch();
+    if (state.tasks.isEmpty) {
+      state = state.copyWith(bannerMessage: '请先添加或拖入至少一个 CIA / CCI / 3DS 文件。');
       return;
     }
-
-    final hasRunnable = state.tasks.any(
-      (t) =>
-          t.selected &&
-          (t.status == TaskStatus.waiting ||
-              t.status == TaskStatus.processing ||
-              t.status == TaskStatus.failed ||
-              t.status == TaskStatus.cancelled),
+    state = state.copyWith(
+      bannerMessage:
+          '当前处于 M2 阶段：文件导入、头部解析与任务管理已就绪；真实解密内核将在 M3 阶段通过 FFI 接入，现阶段不会修改或写入解密文件。',
     );
+  }
 
-    if (!hasRunnable) {
-      state = state.copyWith(
-        bannerMessage: '没有可执行的已勾选等待任务，请先勾选或添加任务。',
-      );
-      return;
+  Future<OutputPreflightResult> _runPreflight(
+    List<BatchTask> tasks,
+    OutputConfig config,
+  ) {
+    return _scanService.checkOutputDirectory(
+      config.outputDirectory,
+      tasks,
+      config,
+    );
+  }
+
+  static String _formatImportSummary(ImportReport report) {
+    final parts = <String>['新增 ${report.addedTasks.length} 个任务'];
+    if (report.duplicateCount > 0) {
+      parts.add('去重跳过 ${report.duplicateCount} 个');
     }
-
-    final prepared = [
-      for (final t in state.tasks)
-        if (t.selected &&
-            (t.status == TaskStatus.failed || t.status == TaskStatus.cancelled))
-          t.copyWith(status: TaskStatus.waiting, progress: 0.0)
-        else
-          t,
-    ];
-
-    state = state.copyWith(
-      tasks: prepared,
-      isRunning: true,
-      summary: _computeSummary(prepared, isRunning: true),
-      bannerMessage: 'M1 模拟运行中：当前为前端状态与进度条演示，不会执行真实解密或修改磁盘文件。',
-    );
-
-    _simTimer?.cancel();
-    _simTimer = Timer.periodic(
-      const Duration(milliseconds: 200),
-      (_) => _tickSimulation(),
-    );
-  }
-
-  void _cancelBatch() {
-    _simTimer?.cancel();
-    _simTimer = null;
-    final updated = [
-      for (final t in state.tasks)
-        if (t.status.isActive) t.copyWith(status: TaskStatus.cancelled) else t,
-    ];
-    state = state.copyWith(
-      tasks: updated,
-      isRunning: false,
-      summary: _computeSummary(updated, isRunning: false),
-      bannerMessage: '已取消当前模拟批次处理（M1 演示未写入任何磁盘文件）。',
-    );
-  }
-
-  void _tickSimulation() {
-    final tasks = [...state.tasks];
-    var activeIndex = tasks.indexWhere((t) => t.selected && t.status.isActive);
-
-    if (activeIndex == -1) {
-      activeIndex = tasks.indexWhere(
-        (t) => t.selected && t.status == TaskStatus.waiting,
-      );
-      if (activeIndex == -1) {
-        _simTimer?.cancel();
-        _simTimer = null;
-        state = state.copyWith(
-          isRunning: false,
-          summary: _computeSummary(tasks, isRunning: false),
-          bannerMessage: 'M1 模拟批次演示已完成（真实核心解密将在 M3 阶段接入）。',
-        );
-        return;
-      }
-      tasks[activeIndex] = tasks[activeIndex].copyWith(
-        status: TaskStatus.processing,
-        progress: 0.05,
-      );
-    } else {
-      final current = tasks[activeIndex];
-      final nextProgress = (current.progress + 0.05).clamp(0.0, 1.0);
-      if (nextProgress >= 1.0) {
-        tasks[activeIndex] = current.copyWith(
-          status: TaskStatus.completed,
-          progress: 1.0,
-        );
-      } else {
-        tasks[activeIndex] = current.copyWith(progress: nextProgress);
-      }
+    if (report.invalidFiles.isNotEmpty) {
+      parts.add('无效/损坏 ${report.invalidFiles.length} 个');
     }
-
-    state = state.copyWith(
-      tasks: tasks,
-      summary: _computeSummary(tasks, isRunning: true),
-    );
+    if (report.symlinkLoopCount > 0) {
+      parts.add('跳过符号链接循环 ${report.symlinkLoopCount} 处');
+    }
+    if (report.ignoredExtensionCount > 0) {
+      parts.add('忽略非目标后缀 ${report.ignoredExtensionCount} 个');
+    }
+    return parts.join('，');
   }
 
-  BatchProgressSummary _computeSummary(
-    List<BatchTask> tasks, {
-    required bool isRunning,
-  }) {
+  static BatchProgressSummary _computeSummary(List<BatchTask> tasks) {
     if (tasks.isEmpty) {
       return const BatchProgressSummary(
         progressFraction: 0.0,
@@ -433,51 +428,13 @@ class BatchController extends Notifier<BatchState> {
         ? (doneBytes / totalBytes).clamp(0.0, 1.0)
         : 0.0;
 
-    if (!isRunning && completedCount == totalCount) {
-      return BatchProgressSummary(
-        progressFraction: 1.0,
-        completedCount: completedCount,
-        totalCount: totalCount,
-        etaText: '00:00:00',
-        finishTimeText: _formatNowPlus(Duration.zero),
-        finishRelativeText: '(全部完成)',
-      );
-    }
-
-    if (!isRunning) {
-      return BatchProgressSummary(
-        progressFraction: fraction,
-        completedCount: completedCount,
-        totalCount: totalCount,
-        etaText: '暂不可估算',
-        finishTimeText: '--:--',
-        finishRelativeText: '(等待开始处理)',
-      );
-    }
-
-    final remainingSeconds = ((1.0 - fraction) * 30).round().clamp(1, 3600);
-    final eta = Duration(seconds: remainingSeconds);
     return BatchProgressSummary(
       progressFraction: fraction,
       completedCount: completedCount,
       totalCount: totalCount,
-      etaText: _formatHms(eta),
-      finishTimeText: _formatNowPlus(eta),
-      finishRelativeText: '(约 $remainingSeconds 秒 · M1 模拟)',
+      etaText: '暂不可估算',
+      finishTimeText: '--:--',
+      finishRelativeText: '(等待开始处理)',
     );
-  }
-
-  static String _formatHms(Duration d) {
-    final h = d.inHours.toString().padLeft(2, '0');
-    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return '$h:$m:$s';
-  }
-
-  static String _formatNowPlus(Duration delta) {
-    final target = DateTime.now().add(delta);
-    final hh = target.hour.toString().padLeft(2, '0');
-    final mm = target.minute.toString().padLeft(2, '0');
-    return '$hh:$mm';
   }
 }
