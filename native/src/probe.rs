@@ -458,7 +458,7 @@ fn probe_cia(file: &mut File, hdr: &CiaHeader, size_bytes: u64) -> ProbeInfo {
     let tmd_off = hdr.tmd_offset();
     let content_off = hdr.content_offset();
 
-    if hdr.tmd_size < 0xB04 + 48 || content_off.saturating_add(hdr.content_size) > size_bytes {
+    if hdr.tmd_size < 0xB04 + 48 || content_off > size_bytes {
         return ProbeInfo::invalid(
             size_bytes,
             "cia",
@@ -495,36 +495,10 @@ fn probe_cia(file: &mut File, hdr: &CiaHeader, size_bytes: u64) -> ProbeInfo {
         return ProbeInfo::invalid(size_bytes, "cia", "CIA TMD 内容表无效或截断");
     }
 
-    let mut chunk_buf = [0u8; 48];
-    if file.seek(SeekFrom::Start(tmd_off + 0xB04)).is_err()
-        || file.read_exact(&mut chunk_buf).is_err()
-    {
-        return ProbeInfo::invalid(size_bytes, "cia", "读取 CIA 内容描述失败");
-    }
-    let chunk0 = match CiaContentChunk::parse(&chunk_buf) {
-        Ok(c) => c,
+    let (encryption, uses_seed) = match inspect_cia_contents(file, hdr, size_bytes, content_count) {
+        Ok(contents) => contents,
         Err(e) => return ProbeInfo::invalid(size_bytes, "cia", e.message()),
     };
-
-    let mut encryption = "unknown".to_string();
-    let mut uses_seed = false;
-    if chunk0.is_encrypted() {
-        encryption = "encrypted".to_string();
-    } else if content_off + 512 <= size_bytes {
-        let mut ncch_raw = [0u8; 512];
-        if file.seek(SeekFrom::Start(content_off)).is_ok()
-            && file.read_exact(&mut ncch_raw).is_ok()
-        {
-            if let Ok(ncch) = NcchHeader::parse(ncch_raw) {
-                encryption = if ncch.is_no_crypto() {
-                    "decrypted".to_string()
-                } else {
-                    "encrypted".to_string()
-                };
-                uses_seed = ncch.uses_seed_crypto();
-            }
-        }
-    }
 
     ProbeInfo {
         is_valid: true,
@@ -532,12 +506,87 @@ fn probe_cia(file: &mut File, hdr: &CiaHeader, size_bytes: u64) -> ProbeInfo {
         title_kind: classify_title_id(&title_id).to_string(),
         title_id,
         version: format!("v{title_version}"),
-        encryption,
+        encryption: encryption.to_string(),
         size_bytes,
         partition_count: content_count as u32,
         uses_seed_crypto: uses_seed,
         error_reason: None,
     }
+}
+
+fn inspect_cia_contents(
+    file: &mut File,
+    hdr: &CiaHeader,
+    size_bytes: u64,
+    content_count: u16,
+) -> Result<(&'static str, bool), CoreError> {
+    let mut bitmap = [0u8; 0x2000];
+    if hdr.header_size >= 0x2020 {
+        file.seek(SeekFrom::Start(0x20))?;
+        file.read_exact(&mut bitmap)?;
+    }
+    let has_index = bitmap.iter().any(|&byte| byte != 0);
+
+    let mut records = vec![0u8; usize::from(content_count) * 48];
+    file.seek(SeekFrom::Start(hdr.tmd_offset() + 0xB04))?;
+    file.read_exact(&mut records)?;
+
+    let content_start = hdr.content_offset();
+    let mut content_end = content_start;
+    let mut next_offset = content_start;
+    let mut present_count = 0;
+    let mut encrypted = false;
+    let mut unknown = false;
+    let mut uses_seed = false;
+    for raw in records.chunks_exact(48) {
+        let chunk = CiaContentChunk::parse(raw)?;
+        let index = usize::from(chunk.index);
+        if has_index && bitmap[index / 8] & (0x80 >> (index % 8)) == 0 {
+            continue;
+        }
+        content_end = next_offset
+            .checked_add(chunk.size)
+            .filter(|&end| end <= size_bytes)
+            .ok_or_else(|| CoreError::Format(format!("CIA 内容分区 {} 超出文件末尾", chunk.index)))?;
+        present_count += 1;
+        if chunk.is_encrypted() {
+            encrypted = true;
+        } else if chunk.size >= 512 {
+            let mut ncch_raw = [0u8; 512];
+            file.seek(SeekFrom::Start(next_offset))?;
+            file.read_exact(&mut ncch_raw)?;
+            if let Ok(ncch) = NcchHeader::parse(ncch_raw) {
+                encrypted |= !ncch.is_no_crypto();
+                uses_seed |= ncch.uses_seed_crypto();
+            } else {
+                unknown = true;
+            }
+        } else {
+            unknown = true;
+        }
+        next_offset = align64(content_end);
+    }
+
+    // Older packages can retain a stale aggregate length after replacing contents.
+    if hdr.content_size > size_bytes - content_start {
+        let ends_at_eof = if hdr.meta_size == 0 {
+            content_end == size_bytes || next_offset == size_bytes
+        } else {
+            next_offset.checked_add(u64::from(hdr.meta_size)) == Some(size_bytes)
+        };
+        if present_count != content_count || content_end == content_start || !ends_at_eof {
+            return Err(CoreError::Format("CIA 内容长度与文件大小不匹配（可能截断或损坏）".into()));
+        }
+    }
+
+    let encryption = if encrypted {
+        "encrypted"
+    } else if unknown || present_count == 0 {
+        "unknown"
+    } else {
+        "decrypted"
+    };
+    Ok((encryption, uses_seed))
 }
 
 pub fn classify_title_id(title_id: &str) -> &'static str {

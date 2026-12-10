@@ -235,6 +235,7 @@ class RomProbeService {
     final caChainSize = _readUint32LE(header, 0x08);
     final tikSize = _readUint32LE(header, 0x0C);
     final tmdSize = _readUint32LE(header, 0x10);
+    final metaSize = _readUint32LE(header, 0x14);
     final contentSize = _readUint64LE(header, 0x18);
 
     final caChainOff = _align64(headerSize);
@@ -242,7 +243,7 @@ class RomProbeService {
     final tmdOff = _align64(tikOff + tikSize);
     final contentOff = _align64(tmdOff + tmdSize);
 
-    if (tmdSize < 0xB04 + 48 || contentOff + contentSize > sizeBytes) {
+    if (tmdSize < 0xB04 + 48 || contentOff > sizeBytes) {
       return ProbeResult(
         isValid: false,
         containerFormat: ContainerFormat.cia,
@@ -255,7 +256,7 @@ class RomProbeService {
       );
     }
 
-    // Read Ticket Title ID (if present) and TMD header + first ContentChunkRecord
+    // Read the Ticket Title ID, if present, and the TMD header.
     String titleId = '未知';
     if (tikSize >= 0x1E4) {
       final tikTid = await _readAt(raf, tikOff + 0x140 + 0x9C, 8);
@@ -287,33 +288,93 @@ class RomProbeService {
       );
     }
 
-    final firstRecord = await _readAt(raf, tmdOff + 0xB04, 16);
-    final ctype = _readUint16BE(firstRecord, 6);
-    final ciaContentEncrypted = (ctype & 0x01) != 0;
-
-    var encryption = EncryptionState.unknown;
-    if (ciaContentEncrypted) {
-      encryption = EncryptionState.encrypted;
-    } else if (contentOff + 512 <= sizeBytes) {
-      final firstNcch = await _readAt(raf, contentOff, 512);
-      final magic = String.fromCharCodes(firstNcch.sublist(0x100, 0x104));
-      if (magic == 'NCCH') {
-        final flags7 = firstNcch[0x18F];
-        encryption = (flags7 & 0x04) != 0
-            ? EncryptionState.decrypted
-            : EncryptionState.encrypted;
-      }
-    }
+    final bitmap = headerSize >= 0x2020
+        ? await _readAt(raf, 0x20, 0x2000)
+        : Uint8List(0);
+    final records = ByteData.sublistView(
+      await _readAt(raf, tmdOff + 0xB04, contentCount * 48),
+    );
+    final (encryption, errorReason) = await _inspectCiaContents(
+      raf,
+      bitmap: bitmap,
+      records: records,
+      contentStart: contentOff,
+      contentSize: contentSize,
+      metaSize: metaSize,
+      fileSize: sizeBytes,
+    );
 
     return ProbeResult(
-      isValid: true,
+      isValid: errorReason == null,
       containerFormat: ContainerFormat.cia,
       kind: _classifyTitleId(titleId),
       titleId: titleId,
       version: versionText,
       encryption: encryption,
       sizeBytes: sizeBytes,
+      errorReason: errorReason,
     );
+  }
+
+  Future<(EncryptionState, String?)> _inspectCiaContents(
+    RandomAccessFile raf, {
+    required Uint8List bitmap,
+    required ByteData records,
+    required int contentStart,
+    required int contentSize,
+    required int metaSize,
+    required int fileSize,
+  }) async {
+    final hasIndex = bitmap.any((byte) => byte != 0);
+    var end = contentStart;
+    var nextOffset = contentStart;
+    var presentCount = 0;
+    var encrypted = false;
+    var unknown = false;
+    for (var record = 0; record < records.lengthInBytes; record += 48) {
+      final index = records.getUint16(record + 4);
+      if (hasIndex && (bitmap[index ~/ 8] & (0x80 >> (index % 8))) == 0) {
+        continue;
+      }
+      final size = records.getUint64(record + 8);
+      if (size < 0 || size > fileSize - nextOffset) {
+        return (EncryptionState.unknown, 'CIA 内容分区 $index 超出文件末尾');
+      }
+      end = nextOffset + size;
+      presentCount++;
+      if ((records.getUint16(record + 6) & 0x01) != 0) {
+        encrypted = true;
+      } else if (size >= 512) {
+        final ncch = await _readAt(raf, nextOffset, 512);
+        if (String.fromCharCodes(ncch.sublist(0x100, 0x104)) == 'NCCH') {
+          encrypted = encrypted || (ncch[0x18F] & 0x04) == 0;
+        } else {
+          unknown = true;
+        }
+      } else {
+        unknown = true;
+      }
+      nextOffset = _align64(end);
+    }
+
+    // Recover an overstated size only when the complete TMD layout reaches EOF.
+    if (contentSize < 0 || contentSize > fileSize - contentStart) {
+      final endsAtEof = metaSize == 0
+          ? (end == fileSize || nextOffset == fileSize)
+          : nextOffset + metaSize == fileSize;
+      if (presentCount != records.lengthInBytes ~/ 48 ||
+          end == contentStart ||
+          !endsAtEof) {
+        return (EncryptionState.unknown, 'CIA 内容长度与文件大小不匹配（可能截断或损坏）');
+      }
+    }
+
+    final encryption = encrypted
+        ? EncryptionState.encrypted
+        : (unknown || presentCount == 0)
+        ? EncryptionState.unknown
+        : EncryptionState.decrypted;
+    return (encryption, null);
   }
 
   static TitleKind _classifyTitleId(String titleId) {

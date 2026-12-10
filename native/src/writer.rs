@@ -384,8 +384,13 @@ fn read_cia_metadata(
 
     let mut meta = Vec::new();
     if hdr.meta_size > 0 {
-        let meta_off = hdr.content_offset() + align64(hdr.content_size);
         let file_len = file.metadata()?.len();
+        let meta_off = if hdr.content_size > file_len.saturating_sub(hdr.content_offset()) {
+            // The probe accepted a stale size only if the TMD ends at this footer.
+            file_len.saturating_sub(u64::from(hdr.meta_size))
+        } else {
+            hdr.content_offset() + align64(hdr.content_size)
+        };
         if meta_off + (hdr.meta_size as u64) <= file_len {
             meta.resize(hdr.meta_size as usize, 0);
             file.seek(SeekFrom::Start(meta_off))?;

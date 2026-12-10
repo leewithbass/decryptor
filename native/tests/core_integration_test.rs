@@ -439,6 +439,53 @@ fn decrypts_cia_base_to_cci_and_multi_content_dlc_to_cia() {
 }
 
 #[test]
+fn probes_overstated_cia_content_size_and_detects_encrypted_later_chunk() {
+    let dir = TempDir::new().unwrap();
+    let tid = [0x00, 0x04, 0x00, 0x00, 0x00, 0x05, 0x5E, 0x00];
+    let first = build_encrypted_ncch(tid, 0, None, false);
+    let second = build_encrypted_ncch(tid, 0, None, true);
+    let mut cia = wrap_cia(
+        tid,
+        0,
+        &[(0, false, &first.ncch_bytes), (1, false, &second.ncch_bytes)],
+    );
+    let mut content_index = [0u8; 0x2000];
+    content_index[0] = 0xC0;
+    cia.splice(0x20..0x20, content_index);
+    cia[..4].copy_from_slice(&0x2020u32.to_le_bytes());
+    let declared = (first.ncch_bytes.len() + second.ncch_bytes.len() + 0x1234) as u64;
+    cia[24..32].copy_from_slice(&declared.to_le_bytes());
+    let path = dir.path().join("Overstated.cia");
+    fs::write(&path, &cia).unwrap();
+
+    let probe = call_probe(&path);
+    assert_eq!(probe["isValid"], true, "{probe}");
+    assert_eq!(probe["encryption"], "encrypted");
+    assert_eq!(probe["partitionCount"], 2);
+
+    let meta = b"synthetic CIA footer";
+    cia[20..24].copy_from_slice(&(meta.len() as u32).to_le_bytes());
+    cia.extend_from_slice(meta);
+    fs::write(&path, &cia).unwrap();
+    let (rc, result) = run_job_via_ffi(serde_json::json!({
+        "inputPath": path.to_string_lossy(),
+        "outputDirectory": dir.path().join("out").to_string_lossy(),
+        "outputFormat": "cia",
+        "verifyOutput": true,
+        "allowOnlineSeed": false
+    }));
+    assert_eq!(rc, CORE_OK, "{result}");
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["verified"], true);
+    let output = fs::read(result["outputPath"].as_str().unwrap()).unwrap();
+    assert!(output.ends_with(meta));
+
+    cia.truncate(cia.len() - meta.len() - 1);
+    fs::write(&path, &cia).unwrap();
+    assert_eq!(call_probe(&path)["isValid"], false);
+}
+
+#[test]
 fn decrypts_seed_crypto_using_local_seeddb() {
     let dir = TempDir::new().unwrap();
     let tid_be = [0x00, 0x04, 0x00, 0x00, 0x00, 0x1B, 0x50, 0x00];

@@ -76,6 +76,7 @@ Uint8List _buildSyntheticCia({
   required int version,
   required bool ciaContentEncrypted,
   bool innerNcchDecrypted = false,
+  int declaredContentSize = 0x200,
 }) {
   const headerSize = 0x2020; // aligned to 64 = 0x2040
   const caChainSize = 0x40;
@@ -96,7 +97,8 @@ Uint8List _buildSyntheticCia({
   _writeUint32LE(bytes, 0x0C, tikSize);
   _writeUint32LE(bytes, 0x10, tmdSize);
   _writeUint32LE(bytes, 0x14, 0);
-  _writeUint64LE(bytes, 0x18, contentSize);
+  _writeUint64LE(bytes, 0x18, declaredContentSize);
+  bytes[0x20] = 0x80; // Content index 0 is present.
 
   final tid = _hexToBytes(titleIdHex);
   bytes.setRange(tikOff + 0x140 + 0x9C, tikOff + 0x140 + 0xA4, tid);
@@ -104,6 +106,7 @@ Uint8List _buildSyntheticCia({
   _writeUint16BE(bytes, tmdOff + 0x1DC, version);
   _writeUint16BE(bytes, tmdOff + 0x1DE, 1); // contentCount = 1
   _writeUint16BE(bytes, tmdOff + 0xB04 + 6, ciaContentEncrypted ? 1 : 0);
+  ByteData.sublistView(bytes).setUint64(tmdOff + 0xB04 + 8, contentSize);
 
   if (!ciaContentEncrypted) {
     bytes.setRange(contentOff + 0x100, contentOff + 0x104, 'NCCH'.codeUnits);
@@ -168,17 +171,25 @@ void main() {
     expect(updateCia.encryption, EncryptionState.decrypted);
 
     final dlcCiaPath = p.join(tempDir.path, 'DLC.cia');
-    await File(dlcCiaPath).writeAsBytes(
-      _buildSyntheticCia(
-        titleIdHex: '0004008C00055E00',
-        version: 1024,
-        ciaContentEncrypted: true,
-      ),
+    final dlcBytes = _buildSyntheticCia(
+      titleIdHex: '0004008C00055E00',
+      version: 1024,
+      ciaContentEncrypted: true,
+      declaredContentSize: 0x800,
     );
+    await File(dlcCiaPath).writeAsBytes(dlcBytes);
     final dlcCia = await probe.probeFile(dlcCiaPath);
     expect(dlcCia.isValid, isTrue);
     expect(dlcCia.kind, TitleKind.dlc);
     expect(dlcCia.encryption, EncryptionState.encrypted);
+
+    final truncatedCiaPath = p.join(tempDir.path, 'Truncated.cia');
+    await File(truncatedCiaPath).writeAsBytes(
+      Uint8List.sublistView(dlcBytes, 0, dlcBytes.length - 1),
+    );
+    final truncatedCia = await probe.probeFile(truncatedCiaPath);
+    expect(truncatedCia.isValid, isFalse);
+    expect(truncatedCia.errorReason, contains('超出文件末尾'));
 
     // Unknown Title ID must stay unknown without guessing
     final unknownTidPath = p.join(tempDir.path, 'UnknownTid.3ds');
